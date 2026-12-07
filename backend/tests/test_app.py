@@ -1,0 +1,44 @@
+import httpx
+import pytest
+from pydantic import ValidationError
+
+from app.config import Settings
+from app.main import create_app
+
+
+def settings() -> Settings:
+    return Settings(
+        _env_file=None,
+        database_url="postgresql+asyncpg://localhost/dump_test",
+        redis_url="redis://localhost:6379/0",
+    )
+
+
+async def test_health_and_openapi_without_database_connection() -> None:
+    app = create_app(settings())
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            response = await client.get("/health")
+            assert response.status_code == 200
+            assert response.json() == {"status": "ok"}
+            schema = (await client.get("/openapi.json")).json()
+            assert set(schema["paths"]) == {"/health"}
+
+
+def test_database_url_requires_asyncpg_and_hides_invalid_input() -> None:
+    with pytest.raises(ValidationError) as error:
+        Settings(
+            _env_file=None,
+            database_url="sqlite:///private-value",
+            redis_url="redis://localhost:6379/0",
+        )
+    assert "private-value" not in str(error.value)
+
+
+def test_missing_configuration_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.delenv("REDIS_URL", raising=False)
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None)
