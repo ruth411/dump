@@ -1,14 +1,18 @@
 """Shared PostgreSQL fixtures: each test gets an isolated, migrated schema."""
 
+import hashlib
 import os
+import time
 from collections.abc import AsyncIterator
 from datetime import date
 from pathlib import Path
 from uuid import UUID, uuid4
 
+import jwt
 import pytest
 import pytest_asyncio
 from alembic.config import Config
+from cryptography.hazmat.primitives.asymmetric import rsa
 from sqlalchemy import Connection, text
 from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
 from sqlalchemy.schema import CreateSchema, DropSchema
@@ -87,3 +91,30 @@ async def seed_trip(database: AsyncConnection) -> tuple[UUID, UUID]:
         )
     )
     return user_id, trip_id
+
+
+# Fake Apple: tests sign identity tokens with a local RSA key, never Apple's.
+TEST_BUNDLE_ID = "com.example.dump"
+TEST_NONCE = "n-1"
+
+
+@pytest.fixture(scope="session")
+def apple_key() -> rsa.RSAPrivateKey:
+    return rsa.generate_private_key(public_exponent=65537, key_size=2048)
+
+
+def make_apple_token(key: rsa.RSAPrivateKey, **overrides: object) -> str:
+    """Sign Apple-shaped identity-token claims; overrides replace or drop (None)."""
+    now = int(time.time())
+    claims: dict[str, object] = {
+        "iss": "https://appleid.apple.com",
+        "aud": TEST_BUNDLE_ID,
+        "sub": "apple-sub-1",
+        "email": "a@privaterelay.appleid.com",
+        "nonce": hashlib.sha256(TEST_NONCE.encode()).hexdigest(),
+        "iat": now,
+        "exp": now + 300,
+    }
+    claims.update(overrides)
+    claims = {k: v for k, v in claims.items() if v is not None}
+    return jwt.encode(claims, key, algorithm="RS256", headers={"kid": "test"})
