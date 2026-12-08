@@ -1,0 +1,23 @@
+"""Published database model imports, including Alembic metadata."""
+
+from app.models.entities import (
+    Base,
+    DuplicateGroup,
+    FaceCluster,
+    FaceDetection,
+    Photo,
+    Trip,
+    TripMember,
+    User,
+)
+
+__all__ = [
+    "Base",
+    "DuplicateGroup",
+    "FaceCluster",
+    "FaceDetection",
+    "Photo",
+    "Trip",
+    "TripMember",
+    "User",
+]

@@ -1,0 +1,94 @@
+# Dump backend — TASK-2
+
+FastAPI and async SQLAlchemy foundation for `dump.md`. The schema contains the
+seven specified entities and a 512-dimensional pgvector column. Auth, trip routes,
+uploads and photo/face processing belong to subsequent tasks.
+
+## Run with Docker
+
+From `backend/`:
+
+```sh
+cp .env.example .env
+# Replace the password placeholders; keep POSTGRES_PASSWORD and DATABASE_URL aligned.
+docker compose up -d postgres redis minio
+docker compose build
+docker compose run --rm api alembic upgrade head
+docker compose up -d api worker
+```
+
+The database hostname in `.env` is `postgres` and Redis is `redis`, matching the
+Compose service names. URL-encode special characters in DSN credentials.
+All published ports bind to localhost. API: <http://localhost:8000/docs>.
+MinIO console: <http://localhost:9001>. Bucket creation and application storage
+credentials are part of the upload task; the API does not use MinIO yet.
+
+`GET /health` reports process liveness, not database, storage or worker readiness.
+Startup creates no tables; apply Alembic migrations explicitly before using data.
+Celery starts with no processing tasks registered yet. Local named volumes persist
+across `docker compose down`; `down -v` deletes local data.
+
+These services are a local development setup, not a production deployment.
+Redis has no password and MinIO uses its local root account. Configure production
+credentials, TLS and storage encryption in the security/deployment work.
+MinIO is built from its pinned upstream `RELEASE.2025-10-15T17-29-55Z` source
+because the former Docker Hub image is unavailable. The first build downloads Go
+dependencies and takes longer. The upstream [source build instructions](https://github.com/minio/minio#source-only-distribution)
+describe this distribution. Other base image tags track their release families;
+pin verified image digests before deployment.
+
+## Python development and checks
+
+Use Python 3.12+ (the system `python3` may be older):
+
+```sh
+python3.12 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements-dev.txt
+pytest
+ruff check .
+ruff format --check .
+```
+
+For host-run API/Alembic commands, override `DATABASE_URL` to use `localhost`
+instead of `postgres`, and `REDIS_URL` to use `localhost` instead of `redis`.
+Then use `alembic upgrade head`, `uvicorn app.main:app --reload`, or
+`celery -A app.tasks:celery_app worker --loglevel=info`.
+
+Offline migration SQL (does not require a running database):
+
+```sh
+alembic upgrade head --sql
+```
+
+Integration tests require a disposable PostgreSQL 16 database with pgvector
+installed and permission to create the extension and a temporary schema:
+
+```sh
+TEST_DATABASE_URL='postgresql+asyncpg://USER:PASSWORD@localhost:5432/dump_test' pytest
+```
+
+These tests migrate into a randomly named schema and remove only that schema.
+They check model/migration agreement, invite and membership uniqueness, dates,
+restricted deletion, face bounds and vector persistence. Without this environment
+variable they are skipped; do not point tests at a production database.
+
+## Schema boundaries
+
+Claim IDs are derived from `User.claimed_clusters`, avoiding duplicate claim
+storage. Relationships use `lazy="raise"`; explicitly load them in async queries.
+Photo/group/cluster cross-trip consistency and claim authorization must be
+enforced in the future services; these foreign keys establish existence only.
+Deletion has no cascading data removal while shared-data ownership is unresolved.
+Schema changes are forward-only: add a revision to correct an applied migration.
+Revision `0001` matches the original published schema. Revision `0002` applies the
+bounding-box CHECK fix and membership constraint rename without deleting rows.
+Run `alembic upgrade head` for both fresh databases and databases already at
+either published `0001` variant; do not recreate an existing database to upgrade.
+Future auth fields, vector search indexes, counters and gallery queries belong
+to their feature tasks, with no unsupported API/model choice made here.
+
+The `Backend validation` GitHub Actions workflow runs the full suite against
+PostgreSQL 16 + pgvector, checks fresh/existing-database migration paths, builds
+the Docker image, and checks the API, MinIO and Celery worker. Its PostgreSQL URL
+is explicitly configured so integration tests run instead of being skipped.
