@@ -31,8 +31,11 @@ across `docker compose down`; `down -v` deletes local data.
 These services are a local development setup, not a production deployment.
 Redis has no password and MinIO uses its local root account. Configure production
 credentials, TLS and storage encryption in the security/deployment work.
-Image tags track their release families (MinIO uses `latest`); pin verified image
-digests before deployment.
+MinIO is built from its pinned upstream `RELEASE.2025-10-15T17-29-55Z` source
+because the former Docker Hub image is unavailable. The first build downloads Go
+dependencies and takes longer. The upstream [source build instructions](https://github.com/minio/minio#source-only-distribution)
+describe this distribution. Other base image tags track their release families;
+pin verified image digests before deployment.
 
 ## Python development and checks
 
