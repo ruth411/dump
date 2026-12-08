@@ -26,7 +26,7 @@ pytestmark = pytest.mark.skipif(
 
 
 @pytest_asyncio.fixture
-async def database() -> AsyncIterator[AsyncConnection]:
+async def database(request: pytest.FixtureRequest) -> AsyncIterator[AsyncConnection]:
     engine = create_async_engine(os.environ["TEST_DATABASE_URL"])
     schema = "test_dump_" + uuid4().hex
     async with engine.connect() as connection:
@@ -43,7 +43,7 @@ async def database() -> AsyncIterator[AsyncConnection]:
 
             def migrate(sync_connection: Connection) -> None:
                 config.attributes["connection"] = sync_connection
-                command.upgrade(config, "head")
+                command.upgrade(config, getattr(request, "param", "head"))
 
             await connection.run_sync(migrate)
             await connection.commit()
@@ -127,6 +127,59 @@ async def seed_trip(database: AsyncConnection) -> tuple[UUID, UUID]:
         )
     )
     return user_id, trip_id
+
+
+@pytest.mark.parametrize("database", ["0001"], indirect=True)
+@pytest.mark.parametrize("already_renamed", [False, True])
+async def test_upgrade_from_original_0001_preserves_rows(
+    database: AsyncConnection,
+    already_renamed: bool,
+) -> None:
+    user_id, trip_id = await seed_trip(database)
+    members = Base.metadata.tables["trip_members"]
+    await database.execute(members.insert().values(trip_id=trip_id, user_id=user_id))
+    if already_renamed:
+        await database.execute(
+            text(
+                "ALTER TABLE trip_members RENAME CONSTRAINT uq_trip_members_trip_id "
+                "TO uq_trip_members_trip_id_user_id"
+            )
+        )
+    await database.commit()
+
+    def upgrade(connection: Connection) -> None:
+        config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
+        config.attributes["connection"] = connection
+        command.upgrade(config, "head")
+
+    await database.run_sync(upgrade)
+    await database.commit()
+    assert (
+        await database.execute(text("SELECT version_num FROM alembic_version"))
+    ).scalar_one() == "0002"
+    row = (await database.execute(members.select())).one()
+    assert (row.user_id, row.trip_id, row.role) == (user_id, trip_id, "member")
+    snapshot = await schema_snapshot(database, database.dialect.default_schema_name)
+    assert any(
+        "CASE" in value
+        for kind, name, value in snapshot
+        if name.endswith("bounding_box")
+    )
+    constraints = await database.execute(
+        text(
+            "SELECT conname FROM pg_constraint "
+            "WHERE conrelid = 'trip_members'::regclass "
+            "AND contype = 'u'"
+        )
+    )
+    assert constraints.scalars().all() == ["uq_trip_members_trip_id_user_id"]
+    changes = await database.run_sync(
+        lambda conn: compare_metadata(
+            MigrationContext.configure(conn, opts={"compare_server_default": True}),
+            Base.metadata,
+        )
+    )
+    assert changes == []
 
 
 @pytest.mark.parametrize(

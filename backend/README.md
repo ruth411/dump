@@ -78,5 +78,14 @@ Photo/group/cluster cross-trip consistency and claim authorization must be
 enforced in the future services; these foreign keys establish existence only.
 Deletion has no cascading data removal while shared-data ownership is unresolved.
 Schema changes are forward-only: add a revision to correct an applied migration.
+Revision `0001` matches the original published schema. Revision `0002` applies the
+bounding-box CHECK fix and membership constraint rename without deleting rows.
+Run `alembic upgrade head` for both fresh databases and databases already at
+either published `0001` variant; do not recreate an existing database to upgrade.
 Future auth fields, vector search indexes, counters and gallery queries belong
 to their feature tasks, with no unsupported API/model choice made here.
+
+The `Backend validation` GitHub Actions workflow runs the full suite against
+PostgreSQL 16 + pgvector, checks fresh/existing-database migration paths, builds
+the Docker image, and checks the API, MinIO and Celery worker. Its PostgreSQL URL
+is explicitly configured so integration tests run instead of being skipped.

@@ -1,3 +1,4 @@
+import hashlib
 from io import StringIO
 from pathlib import Path
 
@@ -86,4 +87,32 @@ def test_trip_member_unique_constraint_names_both_columns(
     command.upgrade(
         Config(str(backend / "alembic.ini"), output_buffer=output), "head", sql=True
     )
-    assert "CONSTRAINT uq_trip_members_trip_id_user_id UNIQUE" in output.getvalue()
+    assert "RENAME CONSTRAINT uq_trip_members_trip_id" in output.getvalue()
+    assert "TO uq_trip_members_trip_id_user_id" in output.getvalue()
+
+
+def test_published_initial_migration_is_unchanged() -> None:
+    path = (
+        Path(__file__).resolve().parents[1] / "alembic/versions/0001_initial_schema.py"
+    )
+    assert hashlib.sha256(path.read_bytes()).hexdigest() == (
+        "f20fef66916132ad2458c7f6730b5ec2b7ecb203fe26161f619db61b3f9ac91d"
+    )
+
+
+def test_existing_0001_receives_forward_changes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("DATABASE_URL", "postgresql+asyncpg://localhost/dump_test")
+    backend = Path(__file__).resolve().parents[1]
+    output = StringIO()
+    command.upgrade(
+        Config(str(backend / "alembic.ini"), output_buffer=output),
+        "0001:head",
+        sql=True,
+    )
+    sql = output.getvalue()
+    assert "ALTER TABLE trip_members" in sql
+    assert "CASE WHEN jsonb_typeof(bounding_box)" in sql
+    assert "UPDATE alembic_version SET version_num='0002'" in sql
+    assert "DROP TABLE" not in sql
