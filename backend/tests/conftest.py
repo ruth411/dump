@@ -14,7 +14,12 @@ import pytest_asyncio
 from alembic.config import Config
 from cryptography.hazmat.primitives.asymmetric import rsa
 from sqlalchemy import Connection, text
-from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
+from sqlalchemy.ext.asyncio import (
+    AsyncConnection,
+    AsyncSession,
+    async_sessionmaker,
+    create_async_engine,
+)
 from sqlalchemy.schema import CreateSchema, DropSchema
 
 from alembic import command
@@ -118,3 +123,20 @@ def make_apple_token(key: rsa.RSAPrivateKey, **overrides: object) -> str:
     claims.update(overrides)
     claims = {k: v for k, v in claims.items() if v is not None}
     return jwt.encode(claims, key, algorithm="RS256", headers={"kid": "test"})
+
+
+@pytest_asyncio.fixture
+async def session_factory(
+    database: AsyncConnection,
+) -> AsyncIterator[async_sessionmaker[AsyncSession]]:
+    """Sessions on their own connections inside the test schema; real commits."""
+    schema = database.dialect.default_schema_name
+    await database.commit()
+    engine = create_async_engine(
+        os.environ["TEST_DATABASE_URL"],
+        connect_args={"server_settings": {"search_path": f"{schema}, public"}},
+    )
+    try:
+        yield async_sessionmaker(engine, expire_on_commit=False)
+    finally:
+        await engine.dispose()
