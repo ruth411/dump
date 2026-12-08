@@ -9,6 +9,7 @@ import pytest
 from alembic.autogenerate import compare_metadata
 from alembic.config import Config
 from alembic.migration import MigrationContext
+from alembic.script import ScriptDirectory
 from conftest import schema_snapshot, seed_trip
 from sqlalchemy import Connection, text
 from sqlalchemy.exc import DBAPIError, IntegrityError
@@ -56,6 +57,11 @@ async def test_migration_checks_and_defaults_match_models(
         await database.rollback()
 
 
+def head_revision() -> str:
+    config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
+    return ScriptDirectory.from_config(config).get_current_head()
+
+
 @pytest.mark.parametrize("database", ["0001"], indirect=True)
 @pytest.mark.parametrize("already_renamed", [False, True])
 async def test_upgrade_from_original_0001_preserves_rows(
@@ -83,7 +89,7 @@ async def test_upgrade_from_original_0001_preserves_rows(
     await database.commit()
     assert (
         await database.execute(text("SELECT version_num FROM alembic_version"))
-    ).scalar_one() == "0002"
+    ).scalar_one() == head_revision()
     row = (await database.execute(members.select())).one()
     assert (row.user_id, row.trip_id, row.role) == (user_id, trip_id, "member")
     snapshot = await schema_snapshot(database, database.dialect.default_schema_name)
@@ -210,3 +216,39 @@ async def test_face_bounds_and_vector_round_trip(
                     confidence=0.9,
                 )
             )
+
+
+@pytest.mark.parametrize("database", ["0002"], indirect=True)
+async def test_upgrade_from_0002_preserves_users(database: AsyncConnection) -> None:
+    """TASK-3: existing users survive 0003 and get no Apple ID."""
+    user_id = uuid4()
+    await database.execute(
+        text(
+            "INSERT INTO users (id, email, display_name) "
+            "VALUES (:id, 'old@example.com', 'Old User')"
+        ),
+        {"id": user_id},
+    )
+    await database.commit()
+
+    def upgrade(connection: Connection) -> None:
+        config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
+        config.attributes["connection"] = connection
+        command.upgrade(config, "head")
+
+    await database.run_sync(upgrade)
+    await database.commit()
+    row = (
+        await database.execute(
+            text("SELECT email, display_name, apple_sub FROM users WHERE id = :id"),
+            {"id": user_id},
+        )
+    ).one()
+    assert tuple(row) == ("old@example.com", "Old User", None)
+    changes = await database.run_sync(
+        lambda conn: compare_metadata(
+            MigrationContext.configure(conn, opts={"compare_server_default": True}),
+            Base.metadata,
+        )
+    )
+    assert changes == []

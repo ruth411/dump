@@ -20,6 +20,7 @@ def test_source_entities_and_relationships() -> None:
         "face_detections",
         "face_clusters",
         "duplicate_groups",
+        "refresh_tokens",
     }
     assert FaceDetection.__table__.c.embedding.type.dim == 512
     assert Trip.members.property.mapper.class_ is TripMember
@@ -115,4 +116,22 @@ def test_existing_0001_receives_forward_changes(
     assert "ALTER TABLE trip_members" in sql
     assert "CASE WHEN jsonb_typeof(bounding_box)" in sql
     assert "UPDATE alembic_version SET version_num='0002'" in sql
+    assert "DROP TABLE" not in sql
+
+
+def test_apple_sign_in_migration_sql(monkeypatch: pytest.MonkeyPatch) -> None:
+    """TASK-3: 0003 adds the Apple ID and refresh tokens without dropping data."""
+    monkeypatch.setenv("DATABASE_URL", "postgresql+asyncpg://localhost/dump_test")
+    backend = Path(__file__).resolve().parents[1]
+    output = StringIO()
+    command.upgrade(
+        Config(str(backend / "alembic.ini"), output_buffer=output),
+        "0002:head",
+        sql=True,
+    )
+    sql = output.getvalue()
+    assert "ADD COLUMN apple_sub" in sql
+    assert "CREATE TABLE refresh_tokens" in sql
+    assert "ALTER COLUMN email DROP NOT NULL" in sql
+    assert "UPDATE alembic_version SET version_num='0003'" in sql
     assert "DROP TABLE" not in sql

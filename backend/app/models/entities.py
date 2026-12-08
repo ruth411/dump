@@ -37,12 +37,16 @@ class Base(DeclarativeBase):
 
 
 class User(Base):
-    """Account profile; authentication credentials are added by TASK-3."""
+    """Account profile; people sign in with Apple only (TASK-3)."""
 
     __tablename__ = "users"
 
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
-    email: Mapped[str] = mapped_column(String(320))
+    # Apple's stable user ID (identity token "sub"). Nullable only so the
+    # migration accepts rows created before sign-in existed.
+    apple_sub: Mapped[str | None] = mapped_column(String(255), unique=True)
+    # Apple may not share an email, and it may be a private relay address.
+    email: Mapped[str | None] = mapped_column(String(320))
     display_name: Mapped[str] = mapped_column(String(255))
     avatar_url: Mapped[str | None]
     created_at: Mapped[datetime] = mapped_column(
@@ -56,6 +60,23 @@ class User(Base):
     def face_cluster_ids(self) -> list[UUID]:
         """Return claim IDs after explicitly loading claimed_clusters."""
         return [cluster.id for cluster in self.claimed_clusters]
+
+
+class RefreshToken(Base):
+    """One refresh token; only its SHA-256 hash is stored. Rotated on each use."""
+
+    __tablename__ = "refresh_tokens"
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id"), index=True)
+    # All tokens descended from one sign-in; reuse of a revoked one revokes all.
+    family_id: Mapped[UUID] = mapped_column(index=True)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
 
 
 class Trip(Base):
