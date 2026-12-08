@@ -37,6 +37,15 @@ dependencies and takes longer. The upstream [source build instructions](https://
 describe this distribution. Other base image tags track their release families;
 pin verified image digests before deployment.
 
+## Auth settings
+
+Sign-in needs two settings in `.env` (see `.env.example`):
+
+- `JWT_SECRET` — signs access tokens; at least 32 characters. Generate one with
+  `python -c "import secrets; print(secrets.token_urlsafe(48))"` and keep it out of Git.
+- `APPLE_BUNDLE_ID` — the iOS app's bundle ID. Apple identity tokens must be issued
+  for this ID.
+
 ## Python development and checks
 
 Use Python 3.12+ (the system `python3` may be older):

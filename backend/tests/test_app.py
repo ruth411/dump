@@ -13,6 +13,8 @@ def settings() -> Settings:
         _env_file=None,
         database_url="postgresql+asyncpg://localhost/dump_test",
         redis_url="redis://localhost:6379/0",
+        jwt_secret="x" * 32,
+        apple_bundle_id="com.example.dump",
     )
 
 
@@ -50,3 +52,21 @@ def test_env_file_is_anchored_to_backend_directory() -> None:
     """TASK-51: backend/.env is found whatever the working directory."""
     backend = Path(__file__).resolve().parents[1]
     assert Path(Settings.model_config["env_file"]) == backend / ".env"
+
+
+def test_auth_settings_required_and_secret_hidden(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("DATABASE_URL", "postgresql+asyncpg://localhost/dump_test")
+    monkeypatch.setenv("REDIS_URL", "redis://localhost:6379/0")
+    monkeypatch.delenv("JWT_SECRET", raising=False)
+    monkeypatch.delenv("APPLE_BUNDLE_ID", raising=False)
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None)
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, jwt_secret="short", apple_bundle_id="com.example.dump")
+    ok = Settings(
+        _env_file=None, jwt_secret="s" * 32, apple_bundle_id="com.example.dump"
+    )
+    assert "s" * 32 not in repr(ok)
+    assert ok.jwt_secret.get_secret_value() == "s" * 32

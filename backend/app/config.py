@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from pydantic import Field, PostgresDsn, RedisDsn, field_validator
+from pydantic import Field, PostgresDsn, RedisDsn, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # backend/.env, wherever commands are run from.
@@ -31,3 +31,7 @@ class Settings(DatabaseSettings):
     """Require explicit database and broker addresses; never default credentials."""
 
     redis_url: RedisDsn = Field(repr=False)
+    # Signs access tokens; generate with secrets.token_urlsafe(48).
+    jwt_secret: SecretStr = Field(min_length=32)
+    # The iOS app's bundle ID: the audience of Apple identity tokens.
+    apple_bundle_id: str = Field(min_length=1)
