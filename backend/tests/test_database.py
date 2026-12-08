@@ -12,7 +12,7 @@ from alembic.autogenerate import compare_metadata
 from alembic.config import Config
 from alembic.migration import MigrationContext
 from sqlalchemy import Connection, text
-from sqlalchemy.exc import DBAPIError
+from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
 from sqlalchemy.schema import CreateSchema, DropSchema
 
@@ -57,9 +57,54 @@ async def database() -> AsyncIterator[AsyncConnection]:
 
 async def test_migration_matches_models(database: AsyncConnection) -> None:
     changes = await database.run_sync(
-        lambda conn: compare_metadata(MigrationContext.configure(conn), Base.metadata)
+        lambda conn: compare_metadata(
+            MigrationContext.configure(conn, opts={"compare_server_default": True}),
+            Base.metadata,
+        )
     )
     assert changes == []
+
+
+SCHEMA_SNAPSHOT = text(
+    """
+    SELECT 'constraint', rel.relname || '.' || con.conname,
+           pg_get_constraintdef(con.oid)
+    FROM pg_constraint con
+    JOIN pg_class rel ON rel.oid = con.conrelid
+    WHERE con.connamespace = to_regnamespace(:schema) AND con.contype = 'c'
+    UNION ALL
+    SELECT 'default', table_name || '.' || column_name, column_default
+    FROM information_schema.columns
+    WHERE table_schema = :schema AND column_default IS NOT NULL
+    """
+)
+
+
+async def schema_snapshot(connection: AsyncConnection, schema: str) -> set[tuple]:
+    rows = await connection.execute(SCHEMA_SNAPSHOT, {"schema": schema})
+    return {tuple(row) for row in rows}
+
+
+async def test_migration_checks_and_defaults_match_models(
+    database: AsyncConnection,
+) -> None:
+    """TASK-50: compare_metadata ignores CHECK constraints; compare them here."""
+    migrated = database.dialect.default_schema_name
+    from_models = "test_dump_models_" + uuid4().hex
+    await database.execute(CreateSchema(from_models))
+    await database.execute(
+        text("SELECT set_config('search_path', :path, true)"),
+        {"path": f"{from_models}, public"},
+    )
+    try:
+        await database.run_sync(
+            lambda conn: Base.metadata.create_all(conn, checkfirst=False)
+        )
+        assert await schema_snapshot(database, migrated) == await schema_snapshot(
+            database, from_models
+        )
+    finally:
+        await database.rollback()
 
 
 async def seed_trip(database: AsyncConnection) -> tuple[UUID, UUID]:
@@ -129,7 +174,16 @@ async def test_membership_uniqueness_and_restricted_deletion(
             )
 
 
-@pytest.mark.parametrize("invalid_box", [None, {}, {"x": 0, "y": 0, "w": 2, "h": 1}])
+@pytest.mark.parametrize(
+    "invalid_box",
+    [
+        None,
+        {},
+        {"x": 0, "y": 0, "w": 2, "h": 1},
+        {"x": "abc", "y": 0, "w": 0.5, "h": 0.5},
+        {"x": "0.1", "y": 0, "w": 0.5, "h": 0.5},
+    ],
+)
 async def test_face_bounds_and_vector_round_trip(
     database: AsyncConnection,
     invalid_box: dict | None,
@@ -164,7 +218,9 @@ async def test_face_bounds_and_vector_round_trip(
     vector = (await database.execute(faces.select())).one().embedding
     assert len(vector) == 512
     assert all(value == 0.0 for value in vector)
-    with pytest.raises(DBAPIError):
+    # TASK-49: malformed boxes must be a CHECK violation, never a cast DataError.
+    expected = DBAPIError if invalid_box is None else IntegrityError
+    with pytest.raises(expected):
         async with database.begin_nested():
             await database.execute(
                 faces.insert().values(

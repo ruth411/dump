@@ -28,7 +28,7 @@ class Base(DeclarativeBase):
     metadata = MetaData(
         naming_convention={
             "ix": "ix_%(table_name)s_%(column_0_name)s",
-            "uq": "uq_%(table_name)s_%(column_0_name)s",
+            "uq": "uq_%(table_name)s_%(column_0_N_name)s",
             "ck": "ck_%(table_name)s_%(constraint_name)s",
             "fk": "fk_%(table_name)s_%(column_0_name)s_%(referred_table_name)s",
             "pk": "pk_%(table_name)s",
@@ -164,18 +164,20 @@ class FaceDetection(Base):
     __table_args__ = (
         CheckConstraint("confidence BETWEEN 0 AND 1", name="confidence"),
         CheckConstraint(
-            "jsonb_typeof(bounding_box) = 'object' AND "
+            "CASE WHEN jsonb_typeof(bounding_box) = 'object' AND "
             "bounding_box ?& ARRAY['x', 'y', 'w', 'h'] AND "
             "jsonb_typeof(bounding_box->'x') = 'number' AND "
             "jsonb_typeof(bounding_box->'y') = 'number' AND "
             "jsonb_typeof(bounding_box->'w') = 'number' AND "
-            "jsonb_typeof(bounding_box->'h') = 'number' AND "
-            "(bounding_box->>'x')::float BETWEEN 0 AND 1 AND "
+            "jsonb_typeof(bounding_box->'h') = 'number' "
+            # CASE guarantees the casts only run after every type guard passed.
+            "THEN (bounding_box->>'x')::float BETWEEN 0 AND 1 AND "
             "(bounding_box->>'y')::float BETWEEN 0 AND 1 AND "
             "(bounding_box->>'w')::float > 0 AND "
             "(bounding_box->>'h')::float > 0 AND "
             "(bounding_box->>'x')::float + (bounding_box->>'w')::float <= 1 AND "
-            "(bounding_box->>'y')::float + (bounding_box->>'h')::float <= 1",
+            "(bounding_box->>'y')::float + (bounding_box->>'h')::float <= 1 "
+            "ELSE false END",
             name="bounding_box",
         ),
     )

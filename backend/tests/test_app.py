@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import httpx
 import pytest
 from pydantic import ValidationError
@@ -42,3 +44,9 @@ def test_missing_configuration_fails(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("REDIS_URL", raising=False)
     with pytest.raises(ValidationError):
         Settings(_env_file=None)
+
+
+def test_env_file_is_anchored_to_backend_directory() -> None:
+    """TASK-51: backend/.env is found whatever the working directory."""
+    backend = Path(__file__).resolve().parents[1]
+    assert Path(Settings.model_config["env_file"]) == backend / ".env"

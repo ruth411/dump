@@ -6,7 +6,7 @@ from sqlalchemy import Connection, pool
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from alembic import context
-from app.config import Settings
+from app.config import DatabaseSettings
 from app.models import Base
 
 config = context.config
@@ -22,7 +22,9 @@ def run_migrations(connection: Connection) -> None:
 
 async def run_online() -> None:
     """Dispose the migration engine even if a revision fails."""
-    engine = create_async_engine(str(Settings().database_url), poolclass=pool.NullPool)
+    engine = create_async_engine(
+        str(DatabaseSettings().database_url), poolclass=pool.NullPool
+    )
     try:
         async with engine.connect() as connection:
             await connection.run_sync(run_migrations)
@@ -32,7 +34,7 @@ async def run_online() -> None:
 
 if context.is_offline_mode():
     context.configure(
-        url=str(Settings().database_url),
+        url=str(DatabaseSettings().database_url),
         target_metadata=target_metadata,
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},

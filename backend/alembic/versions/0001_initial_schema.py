@@ -94,7 +94,9 @@ def upgrade() -> None:
             ["user_id"], ["users.id"], name="fk_trip_members_user_id_users"
         ),
         sa.PrimaryKeyConstraint("id", name="pk_trip_members"),
-        sa.UniqueConstraint("trip_id", "user_id", name="uq_trip_members_trip_id"),
+        sa.UniqueConstraint(
+            "trip_id", "user_id", name="uq_trip_members_trip_id_user_id"
+        ),
     )
     op.create_index("ix_trip_members_user_id", "trip_members", ["user_id"])
     op.create_table(
@@ -200,18 +202,20 @@ def upgrade() -> None:
             "confidence BETWEEN 0 AND 1", name=op.f("ck_face_detections_confidence")
         ),
         sa.CheckConstraint(
-            "jsonb_typeof(bounding_box) = 'object' AND "
+            "CASE WHEN jsonb_typeof(bounding_box) = 'object' AND "
             "bounding_box ?& ARRAY['x', 'y', 'w', 'h'] AND "
             "jsonb_typeof(bounding_box->'x') = 'number' AND "
             "jsonb_typeof(bounding_box->'y') = 'number' AND "
             "jsonb_typeof(bounding_box->'w') = 'number' AND "
-            "jsonb_typeof(bounding_box->'h') = 'number' AND "
-            "(bounding_box->>'x')::float BETWEEN 0 AND 1 AND "
+            "jsonb_typeof(bounding_box->'h') = 'number' "
+            # CASE guarantees the casts only run after every type guard passed.
+            "THEN (bounding_box->>'x')::float BETWEEN 0 AND 1 AND "
             "(bounding_box->>'y')::float BETWEEN 0 AND 1 AND "
             "(bounding_box->>'w')::float > 0 AND "
             "(bounding_box->>'h')::float > 0 AND "
             "(bounding_box->>'x')::float + (bounding_box->>'w')::float <= 1 AND "
-            "(bounding_box->>'y')::float + (bounding_box->>'h')::float <= 1",
+            "(bounding_box->>'y')::float + (bounding_box->>'h')::float <= 1 "
+            "ELSE false END",
             name=op.f("ck_face_detections_bounding_box"),
         ),
         sa.ForeignKeyConstraint(
