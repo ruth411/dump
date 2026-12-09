@@ -34,6 +34,10 @@ async def test_health_and_openapi_without_database_connection() -> None:
                 "/api/v1/auth/apple",
                 "/api/v1/auth/refresh",
                 "/api/v1/auth/logout",
+                "/api/v1/trips",
+                "/api/v1/trips/{trip_id}",
+                "/api/v1/trips/{trip_id}/join",
+                "/api/v1/trips/{trip_id}/members",
             }
 
 
