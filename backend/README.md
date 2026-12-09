@@ -46,6 +46,24 @@ Sign-in needs two settings in `.env` (see `.env.example`):
 - `APPLE_BUNDLE_ID` — the iOS app's bundle ID. Apple identity tokens must be issued
   for this ID.
 
+## Auth API
+
+Sign in with Apple is the only sign-in method. All bodies are JSON.
+
+| Endpoint | Body | Success |
+|---|---|---|
+| `POST /api/v1/auth/apple` | `identity_token`, `nonce` (the raw nonce the app gave Apple), optional `full_name {given_name, family_name}` (Apple shares it on first sign-in only) | 200 token response |
+| `POST /api/v1/auth/refresh` | `refresh_token` | 200 token response; the old refresh token stops working |
+| `POST /api/v1/auth/logout` | `refresh_token` | 204, even for unknown tokens |
+
+Token response: `access_token` (JWT, 15 minutes), `refresh_token` (opaque, 30 days,
+single use), `token_type: "bearer"`, `expires_in` (seconds), `user {id, email, display_name}`.
+Send `Authorization: Bearer <access_token>` to protected routes. Invalid tokens get 401;
+if Apple's keys can't be fetched, `/auth/apple` returns 503.
+
+Presenting a refresh token that was already used ends that whole sign-in (every
+token rotated from it); the app must then show Sign in with Apple again.
+
 ## Python development and checks
 
 Use Python 3.12+ (the system `python3` may be older):

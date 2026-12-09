@@ -9,6 +9,8 @@ from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.config import Settings
+from app.routers import auth
+from app.services.apple import AppleTokenVerifier
 
 
 class HealthResponse(BaseModel):
@@ -17,7 +19,10 @@ class HealthResponse(BaseModel):
     status: Literal["ok"] = "ok"
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
+def create_app(
+    settings: Settings | None = None,
+    apple_verifier: AppleTokenVerifier | None = None,
+) -> FastAPI:
     """Create an application with an isolated engine and session factory."""
 
     @asynccontextmanager
@@ -25,6 +30,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         config = settings if settings is not None else Settings()
         engine = create_async_engine(str(config.database_url), pool_pre_ping=True)
         app.state.session_factory = async_sessionmaker(engine, expire_on_commit=False)
+        app.state.settings = config
+        app.state.apple_verifier = apple_verifier or AppleTokenVerifier(
+            config.apple_bundle_id
+        )
         try:
             yield
         finally:
@@ -36,6 +45,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def health() -> HealthResponse:
         return HealthResponse()
 
+    app.include_router(auth.router)
     return app
 
 

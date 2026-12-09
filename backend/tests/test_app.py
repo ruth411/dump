@@ -28,7 +28,12 @@ async def test_health_and_openapi_without_database_connection() -> None:
             assert response.status_code == 200
             assert response.json() == {"status": "ok"}
             schema = (await client.get("/openapi.json")).json()
-            assert set(schema["paths"]) == {"/health"}
+            assert set(schema["paths"]) == {
+                "/health",
+                "/api/v1/auth/apple",
+                "/api/v1/auth/refresh",
+                "/api/v1/auth/logout",
+            }
 
 
 def test_database_url_requires_asyncpg_and_hides_invalid_input() -> None:
