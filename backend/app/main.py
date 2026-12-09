@@ -9,7 +9,7 @@ from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.config import Settings
-from app.routers import auth
+from app.routers import auth, trips
 from app.services.apple import AppleTokenVerifier
 
 
@@ -46,6 +46,7 @@ def create_app(
         return HealthResponse()
 
     app.include_router(auth.router)
+    app.include_router(trips.router)
     return app
 
 

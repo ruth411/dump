@@ -1,8 +1,29 @@
 # Dump backend — TASK-2
 
 FastAPI and async SQLAlchemy foundation for `dump.md`. The schema contains the
-seven specified entities and a 512-dimensional pgvector column. Auth, trip routes,
-uploads and photo/face processing belong to subsequent tasks.
+specified entities and a 512-dimensional pgvector column. Authentication and trip
+management are included; photo uploads and face processing belong to later tasks.
+
+## Trip endpoints — TASK-4 (in progress)
+
+Use an access token in `Authorization: Bearer TOKEN` for every trip route:
+
+| Route | Behavior |
+| --- | --- |
+| `POST /api/v1/trips` | Create with name, date_start, date_end and optional description; creator becomes owner. |
+| `GET /api/v1/trips` | List only your trips. |
+| `GET /api/v1/trips/{id}` | View trip details as a member. |
+| `PUT /api/v1/trips/{id}` | Owner replaces editable metadata; optional cover_photo_id must belong to the trip. |
+| `POST /api/v1/trips/{id}/join` | Join with an 8-character invite_code; case-insensitive and safe to repeat. |
+| `GET /api/v1/trips/{id}/members` | List members' public profiles, excluding email addresses. |
+
+Unknown trips and trips you do not belong to both return 404. Non-owner members
+cannot change trip metadata (403). Start with no cover and assign a photo after
+uploading it to the trip. Invalid names, dates, invite formats and covers return
+422. PUT requires the name and both dates; omitted description/cover become null.
+
+Trip deletion is pending the user's shared-photo deletion decision. Anonymous
+invite viewing and invite expiration/disable controls are separate TASK-38/39.
 
 ## Run with Docker
 
