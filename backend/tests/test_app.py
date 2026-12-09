@@ -2,6 +2,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+import yaml
 from pydantic import ValidationError
 
 from app.config import Settings
@@ -75,3 +76,13 @@ def test_auth_settings_required_and_secret_hidden(
     )
     assert "s" * 32 not in repr(ok)
     assert ok.jwt_secret.get_secret_value() == "s" * 32
+
+
+def test_compose_passes_every_setting_to_app_containers() -> None:
+    """.env is not copied into images, so each setting must be passed explicitly."""
+    compose = yaml.safe_load(
+        (Path(__file__).resolve().parents[1] / "docker-compose.yml").read_text()
+    )
+    required = {name.upper() for name in Settings.model_fields}
+    for service in ("api", "worker"):
+        assert required <= set(compose["services"][service]["environment"]), service

@@ -184,3 +184,11 @@ async def test_concurrent_refresh_only_one_wins(session_factory: Sessions) -> No
         await holder.rollback()
     results = await racers
     assert sum(isinstance(r, TokenPair) for r in results) == 1
+
+
+async def test_simultaneous_first_sign_ins_share_one_account(
+    session_factory: Sessions,
+) -> None:
+    """A double tap on the very first sign-in must not fail on the unique Apple ID."""
+    results = await asyncio.gather(*(sign_in(session_factory) for _ in range(3)))
+    assert len({pair.user.id for pair in results}) == 1

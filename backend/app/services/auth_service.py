@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
 from sqlalchemy import func, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import RefreshToken, User
@@ -41,6 +42,22 @@ async def sign_in_with_apple(
 ) -> TokenPair:
     """Find or create the person's account and start a new token family."""
     now = now or datetime.now(UTC)
+    try:
+        return await _sign_in_once(session, identity, display_name, secret, now)
+    except IntegrityError:
+        # A simultaneous request (e.g. a double tap) created the account or took
+        # the email first. Its row is committed now, so a second pass finds it.
+        await session.rollback()
+        return await _sign_in_once(session, identity, display_name, secret, now)
+
+
+async def _sign_in_once(
+    session: AsyncSession,
+    identity: AppleIdentity,
+    display_name: str | None,
+    secret: str,
+    now: datetime,
+) -> TokenPair:
     user = await session.scalar(select(User).where(User.apple_sub == identity.sub))
     if user is not None:
         # Apple sends email only sometimes; keep the old one unless it changed
