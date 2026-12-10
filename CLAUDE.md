@@ -11,3 +11,10 @@ This project's tasks, notes and progress live in `.tracker/` and are managed wit
 - Put the task ID in branch names and PR titles (e.g. `task-12-fix-login`) so pull requests link to the task.
 - Always use the `tracker` command; don't edit files in `.tracker/` directly.
 <!-- tracker:end -->
+
+## Git workflow (project rules — these override the tracker note above)
+
+- **Work directly on `dev`.** Do not create task or feature branches. Changes reach `main` only through a `dev` → `main` pull request; never commit to `main`.
+- Put the task ID in commit messages and PR titles instead of branch names (e.g. `TASK-12: Fix login`).
+- **Never commit plan or design documents** (`docs/superpowers/`, which is git-ignored). Record decisions in the tracker as task comments or pages.
+- Don't commit `.tracker/` or `epics/`; they are local-only.
