@@ -108,3 +108,27 @@ func client(_ server: FakeServer) -> APIClient {
 func bearer(_ request: URLRequest) -> String? {
     request.value(forHTTPHeaderField: "Authorization")
 }
+
+/// Holds a fake reply back until the test lets it go.
+actor Gate {
+    private var isOpen = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    func wait() async {
+        if isOpen { return }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+
+    func open() {
+        isOpen = true
+        waiters.forEach { $0.resume() }
+        waiters = []
+    }
+}
+
+/// Waits until the fake server has seen a request.
+func waitFor(_ server: FakeServer, _ method: String, _ path: String) async {
+    while server.count(method, path) == 0 {
+        try? await Task.sleep(for: .milliseconds(5))
+    }
+}

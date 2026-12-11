@@ -7,6 +7,11 @@ import Foundation
 /// it). Calls that get 401 refresh once and retry. Simultaneous 401s share a
 /// single refresh: refreshing twice with the same token would make the server
 /// treat the second as reuse.
+///
+/// Every sign-in, account switch and sign-out starts a new generation. Work
+/// begun in an older generation (a call, or a refresh whose reply arrives
+/// late) can't save tokens, end the newer sign-in, or retry as the new
+/// account; it fails with `CancellationError` instead (TASK-77).
 actor Session {
     private let client: APIClient
     private let store: TokenStore
@@ -14,6 +19,7 @@ actor Session {
     private var refreshToken: String?
     private var refreshing: Task<TokenResponse, Error>?
     private var onSignedOut: (@Sendable () async -> Void)?
+    private var generation = 0
 
     init(client: APIClient, store: TokenStore) {
         self.client = client
@@ -27,21 +33,26 @@ actor Session {
 
     /// Starts a session from a fresh sign-in.
     func begin(with tokens: TokenResponse) {
+        startOver()
         apply(tokens)
     }
 
     /// Resumes a saved sign-in: swaps the saved refresh token for new tokens.
     func resume(refreshToken saved: String) async throws -> Me {
+        startOver()
+        accessToken = nil
         refreshToken = saved
         return try await refreshOnce().user
     }
 
     /// Ends the sign-in here and on the server (best effort when offline).
     func end() async {
-        if let refreshToken {
-            try? await client.logout(refreshToken)
-        }
+        // Forget first, so nothing that finishes meanwhile can restore it.
+        let token = refreshToken
         forget()
+        if let token {
+            try? await client.logout(token)
+        }
     }
 
     /// An authorized call; refreshes once and retries if the access token expired.
@@ -64,16 +75,25 @@ actor Session {
     private func authorized<Reply>(
         _ call: @Sendable (String?) async throws -> Reply
     ) async throws -> Reply {
+        let started = generation
         let used = accessToken
         do {
-            return try await call(used)
+            let reply = try await call(used)
+            try ensureCurrent(started)
+            return reply
         } catch APIError.unauthorized {
+            try ensureCurrent(started)
             // Another call may already have refreshed while this one waited.
             if let current = accessToken, current != used {
-                return try await call(current)
+                let reply = try await call(current)
+                try ensureCurrent(started)
+                return reply
             }
             let tokens = try await refreshOnce()
-            return try await call(tokens.accessToken)
+            try ensureCurrent(started)
+            let reply = try await call(tokens.accessToken)
+            try ensureCurrent(started)
+            return reply
         }
     }
 
@@ -86,18 +106,25 @@ actor Session {
         }
         // The task stores the result itself, so it is in place before any
         // of the callers waiting on it resume.
-        let task = Task { try await performRefresh(token) }
+        let started = generation
+        let task = Task { try await performRefresh(token, generation: started) }
         refreshing = task
-        defer { refreshing = nil }
+        defer {
+            // A newer generation may have its own refresh in flight by now.
+            if generation == started { refreshing = nil }
+        }
         return try await task.value
     }
 
-    private func performRefresh(_ token: String) async throws -> TokenResponse {
+    private func performRefresh(_ token: String, generation started: Int) async throws -> TokenResponse {
         do {
             let tokens = try await client.refresh(token)
+            try ensureCurrent(started)
             apply(tokens)
             return tokens
         } catch APIError.unauthorized {
+            // A refusal for an older sign-in says nothing about the current one.
+            try ensureCurrent(started)
             // The server ended this sign-in: forget it everywhere.
             forget()
             await onSignedOut?()
@@ -113,7 +140,18 @@ actor Session {
         try? store.save(tokens.refreshToken)
     }
 
+    private func startOver() {
+        generation += 1
+        refreshing?.cancel()
+        refreshing = nil
+    }
+
+    private func ensureCurrent(_ started: Int) throws {
+        if started != generation { throw CancellationError() }
+    }
+
     private func forget() {
+        startOver()
         accessToken = nil
         refreshToken = nil
         store.clear()

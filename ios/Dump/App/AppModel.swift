@@ -56,6 +56,8 @@ final class AppModel {
         do {
             let token = try await store.readRefreshToken(reason: "Sign in to Dump")
             route(try await session.resume(refreshToken: token))
+        } catch is CancellationError {
+            // Signed out or in again meanwhile; that newer state stands.
         } catch TokenStoreError.cancelled {
             // Stay here: they can try Face ID again or use Sign in with Apple.
         } catch TokenStoreError.notFound {
