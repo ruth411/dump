@@ -84,6 +84,8 @@ async def test_apple_sign_in_returns_tokens(
     assert body["access_token"] and body["refresh_token"]
     assert body["user"]["display_name"] == "Sam Lee"
     assert body["user"]["email"] == "a@privaterelay.appleid.com"
+    # TASK-60: the app shows the "choose a Dump ID" screen while this is null.
+    assert body["user"]["dump_id"] is None
 
 
 async def test_apple_sign_in_rejects_bad_token(

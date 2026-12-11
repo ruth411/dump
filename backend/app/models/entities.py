@@ -21,6 +21,10 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
+# TASK-60: 3-20 characters, lowercase ASCII letters, digits, "_" and "."; starts
+# with a letter. Stored lowercase, so plain uniqueness is unique ignoring case.
+DUMP_ID_PATTERN = r"^[a-z][a-z0-9_.]{2,19}$"
+
 
 class Base(DeclarativeBase):
     """Shared metadata with deterministic names for future migrations."""
@@ -49,12 +53,17 @@ class User(Base):
     email: Mapped[str | None] = mapped_column(String(320))
     display_name: Mapped[str] = mapped_column(String(255))
     avatar_url: Mapped[str | None]
+    # How other people find and add this person; NULL until they choose one.
+    dump_id: Mapped[str | None] = mapped_column(String(20), unique=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
     claimed_clusters: Mapped[list["FaceCluster"]] = relationship(lazy="raise")
 
-    __table_args__ = (Index("uq_users_email_lower", func.lower(email), unique=True),)
+    __table_args__ = (
+        Index("uq_users_email_lower", func.lower(email), unique=True),
+        CheckConstraint(f"dump_id ~ '{DUMP_ID_PATTERN}'", name="dump_id_format"),
+    )
 
     @property
     def face_cluster_ids(self) -> list[UUID]:

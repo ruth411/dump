@@ -15,7 +15,7 @@ Use an access token in `Authorization: Bearer TOKEN` for every trip route:
 | `GET /api/v1/trips/{id}` | View trip details as a member. |
 | `PUT /api/v1/trips/{id}` | Owner replaces editable metadata; optional cover_photo_id must belong to the trip. |
 | `POST /api/v1/trips/{id}/join` | Join with an 8-character invite_code; case-insensitive and safe to repeat. |
-| `GET /api/v1/trips/{id}/members` | List members' public profiles, excluding email addresses. |
+| `GET /api/v1/trips/{id}/members` | List members' public profiles (with `dump_id`), excluding email addresses. |
 
 Unknown trips and trips you do not belong to both return 404. Non-owner members
 cannot change trip metadata (403). Start with no cover and assign a photo after
@@ -78,12 +78,27 @@ Sign in with Apple is the only sign-in method. All bodies are JSON.
 | `POST /api/v1/auth/logout` | `refresh_token` | 204, even for unknown tokens |
 
 Token response: `access_token` (JWT, 15 minutes), `refresh_token` (opaque, 30 days,
-single use), `token_type: "bearer"`, `expires_in` (seconds), `user {id, email, display_name}`.
+single use), `token_type: "bearer"`, `expires_in` (seconds), `user {id, email, display_name, avatar_url, dump_id}`.
 Send `Authorization: Bearer <access_token>` to protected routes. Invalid tokens get 401;
 if Apple's keys can't be fetched, `/auth/apple` returns 503.
 
 Presenting a refresh token that was already used ends that whole sign-in (every
 token rotated from it); the app must then show Sign in with Apple again.
+
+## Dump IDs — TASK-60
+
+A Dump ID (shown as `@sam_lee`) is how people find each other. It is 3–20
+characters: lowercase letters, digits, `_` and `.`, starting with a letter. Input
+is trimmed and lowercased, so it is unique ignoring case. It is chosen once;
+`dump_id` is `null` until then, and trip routes answer 403 `Choose a Dump ID first`.
+
+| Endpoint | Success | Errors |
+|---|---|---|
+| `GET /api/v1/me` | Your profile: `id, email, display_name, avatar_url, dump_id` | 401 |
+| `PUT /api/v1/me/dump-id` with `{"dump_id": "sam_lee"}` | Your updated profile | 409 `Dump ID is taken`, 409 `Dump ID already chosen`, 422 invalid |
+| `GET /api/v1/users/by-dump-id/{dump_id}` | Public profile: `id, dump_id, display_name, avatar_url` (never email) | 404 `No one has that Dump ID` |
+
+Lookup is exact match only (ignoring case): no partial search or browsing.
 
 ## Python development and checks
 

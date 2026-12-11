@@ -29,7 +29,10 @@ TRIP = {"name": "Road trip", "date_start": "2026-06-01", "date_end": "2026-06-03
 
 @pytest_asyncio.fixture
 async def people(session_factory: async_sessionmaker[AsyncSession]) -> list[UUID]:
-    users = [User(display_name=name) for name in ["Owner", "Friend", "Stranger"]]
+    users = [
+        User(display_name=name, dump_id=name.lower())
+        for name in ["Owner", "Friend", "Stranger"]
+    ]
     async with session_factory() as session:
         session.add_all(users)
         await session.commit()
@@ -87,6 +90,7 @@ async def test_create_and_member_visibility(
     ).json()
     assert len(members) == 1 and members[0]["role"] == "owner"
     assert "email" not in members[0]
+    assert members[0]["dump_id"] == "owner"
     for suffix in ["", "/members"]:
         assert (
             await client.get(
@@ -245,20 +249,40 @@ async def test_owner_rejoining_does_not_lose_owner_role(
     assert len(members) == 1 and members[0]["role"] == "owner"
 
 
-@pytest.mark.parametrize(
-    "method,path",
-    [
-        ("post", "/api/v1/trips"),
-        ("get", "/api/v1/trips"),
-        ("get", "/api/v1/trips/{id}"),
-        ("put", "/api/v1/trips/{id}"),
-        ("post", "/api/v1/trips/{id}/join"),
-        ("get", "/api/v1/trips/{id}/members"),
-    ],
-)
+TRIP_ROUTES = [
+    ("post", "/api/v1/trips"),
+    ("get", "/api/v1/trips"),
+    ("get", "/api/v1/trips/{id}"),
+    ("put", "/api/v1/trips/{id}"),
+    ("post", "/api/v1/trips/{id}/join"),
+    ("get", "/api/v1/trips/{id}/members"),
+]
+
+
+@pytest.mark.parametrize("method,path", TRIP_ROUTES)
 async def test_trip_routes_require_login(
     client: httpx.AsyncClient, method: str, path: str
 ) -> None:
     kwargs = {"json": TRIP} if method in ["post", "put"] else {}
     response = await client.request(method, path.format(id=uuid4()), **kwargs)
     assert response.status_code == 401
+
+
+@pytest.mark.parametrize("method,path", TRIP_ROUTES)
+async def test_trip_routes_require_a_dump_id(
+    client: httpx.AsyncClient,
+    session_factory: async_sessionmaker[AsyncSession],
+    method: str,
+    path: str,
+) -> None:
+    """TASK-60: albums need a Dump ID so members can be shown by it."""
+    newcomer = User(display_name="New")
+    async with session_factory() as session:
+        session.add(newcomer)
+        await session.commit()
+    kwargs = {"json": TRIP} if method in ["post", "put"] else {}
+    response = await client.request(
+        method, path.format(id=uuid4()), headers=headers(newcomer.id), **kwargs
+    )
+    assert response.status_code == 403
+    assert response.json()["detail"] == "Choose a Dump ID first"

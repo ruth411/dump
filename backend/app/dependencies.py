@@ -47,3 +47,12 @@ async def get_current_user(
     if user is None:
         raise unauthorized()
     return user
+
+
+async def require_dump_id(
+    user: User = Depends(get_current_user),  # noqa: B008
+) -> User:
+    """The signed-in user, or 403 until they choose a Dump ID (TASK-60)."""
+    if user.dump_id is None:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Choose a Dump ID first")
+    return user

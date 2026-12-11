@@ -34,6 +34,9 @@ class UserOut(BaseModel):
     id: UUID
     email: str | None
     display_name: str
+    avatar_url: str | None
+    # TASK-60: null until chosen; the app asks for one before albums and friends.
+    dump_id: str | None
 
 
 class TokenResponse(BaseModel):

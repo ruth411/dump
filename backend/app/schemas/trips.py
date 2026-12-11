@@ -68,6 +68,7 @@ class MemberOut(BaseModel):
     """Member profile without private email or authentication information."""
 
     user_id: UUID
+    dump_id: str | None
     display_name: str
     avatar_url: str | None
     role: str

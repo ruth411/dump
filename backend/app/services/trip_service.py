@@ -133,6 +133,7 @@ async def list_members(
     result = await session.execute(
         select(
             TripMember.user_id,
+            User.dump_id,
             User.display_name,
             User.avatar_url,
             TripMember.role,

@@ -252,3 +252,51 @@ async def test_upgrade_from_0002_preserves_users(database: AsyncConnection) -> N
         )
     )
     assert changes == []
+
+
+@pytest.mark.parametrize("database", ["0003"], indirect=True)
+async def test_upgrade_from_0003_leaves_dump_ids_unset(
+    database: AsyncConnection,
+) -> None:
+    """TASK-60: existing users keep their rows and choose a Dump ID later."""
+    user_id = uuid4()
+    await database.execute(
+        text("INSERT INTO users (id, display_name) VALUES (:id, 'Old User')"),
+        {"id": user_id},
+    )
+    await database.commit()
+
+    def upgrade(connection: Connection) -> None:
+        config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
+        config.attributes["connection"] = connection
+        command.upgrade(config, "head")
+
+    await database.run_sync(upgrade)
+    await database.commit()
+    dump_id = await database.scalar(
+        text("SELECT dump_id FROM users WHERE id = :id"), {"id": user_id}
+    )
+    assert dump_id is None
+
+
+@pytest.mark.parametrize(
+    "dump_id", ["Sam_lee", "ab", "a" * 21, "1sam", "_sam", "sam-lee", "såm"]
+)
+async def test_database_rejects_malformed_dump_ids(
+    database: AsyncConnection, dump_id: str
+) -> None:
+    """TASK-60: the format rule holds even for writes that skip the API."""
+    with pytest.raises((IntegrityError, DBAPIError)):
+        await database.execute(
+            text("INSERT INTO users (id, display_name, dump_id) VALUES (:id, 'X', :d)"),
+            {"id": uuid4(), "d": dump_id},
+        )
+
+
+async def test_database_keeps_dump_ids_unique(database: AsyncConnection) -> None:
+    insert = text(
+        "INSERT INTO users (id, display_name, dump_id) VALUES (:id, 'X', 'sam_lee')"
+    )
+    await database.execute(insert, {"id": uuid4()})
+    with pytest.raises(IntegrityError):
+        await database.execute(insert, {"id": uuid4()})

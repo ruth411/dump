@@ -135,3 +135,21 @@ def test_apple_sign_in_migration_sql(monkeypatch: pytest.MonkeyPatch) -> None:
     assert "ALTER COLUMN email DROP NOT NULL" in sql
     assert "UPDATE alembic_version SET version_num='0003'" in sql
     assert "DROP TABLE" not in sql
+
+
+def test_dump_id_migration_sql(monkeypatch: pytest.MonkeyPatch) -> None:
+    """TASK-60: 0004 adds an optional, unique, checked Dump ID column."""
+    monkeypatch.setenv("DATABASE_URL", "postgresql+asyncpg://localhost/dump_test")
+    backend = Path(__file__).resolve().parents[1]
+    output = StringIO()
+    command.upgrade(
+        Config(str(backend / "alembic.ini"), output_buffer=output),
+        "0003:0004",
+        sql=True,
+    )
+    sql = output.getvalue()
+    assert "ADD COLUMN dump_id VARCHAR(20)" in sql
+    assert "uq_users_dump_id" in sql
+    assert "ck_users_dump_id_format" in sql
+    assert "UPDATE alembic_version SET version_num='0004'" in sql
+    assert "DROP" not in sql
