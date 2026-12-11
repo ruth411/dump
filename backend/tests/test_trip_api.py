@@ -2,7 +2,7 @@
 
 import asyncio
 import os
-import re
+from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
 import httpx
@@ -11,8 +11,7 @@ import pytest_asyncio
 from conftest import auth_headers as headers
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.models import Photo, Trip, User
-from app.services import trip_service
+from app.models import Friendship, Photo, Trip, User
 
 pytestmark = pytest.mark.skipif(
     not os.getenv("TEST_DATABASE_URL"),
@@ -39,12 +38,59 @@ async def create_trip(api: httpx.AsyncClient, owner: UUID) -> dict:
     return response.json()
 
 
+async def befriend(
+    sessions: async_sessionmaker[AsyncSession], a: UUID, b: UUID
+) -> None:
+    async with sessions() as session:
+        session.add(
+            Friendship(
+                requester_id=a,
+                addressee_id=b,
+                status="accepted",
+                accepted_at=datetime.now(UTC),
+            )
+        )
+        await session.commit()
+
+
+async def add_member(
+    api: httpx.AsyncClient, actor: UUID, trip_id: str, user_id: UUID
+) -> httpx.Response:
+    return await api.post(
+        f"/api/v1/trips/{trip_id}/members",
+        json={"user_id": str(user_id)},
+        headers=headers(actor),
+    )
+
+
+async def member_ids(api: httpx.AsyncClient, viewer: UUID, trip_id: str) -> list[str]:
+    response = await api.get(
+        f"/api/v1/trips/{trip_id}/members", headers=headers(viewer)
+    )
+    assert response.status_code == 200, response.text
+    return [m["user_id"] for m in response.json()]
+
+
+def photo_by(trip_id: str, uploader: UUID) -> Photo:
+    return Photo(
+        trip_id=UUID(trip_id),
+        uploaded_by=uploader,
+        s3_key="original.jpg",
+        thumbnail_s3_key="thumb.jpg",
+        phash="0" * 16,
+        dhash="0" * 16,
+        width=100,
+        height=100,
+        file_size_bytes=100,
+    )
+
+
 async def test_create_and_member_visibility(
     api: httpx.AsyncClient, people: list[UUID]
 ) -> None:
     owner, _, outsider = people
     trip = await create_trip(api, owner)
-    assert re.fullmatch(r"[A-Z0-9]{8}", trip["invite_code"])
+    assert "invite_code" not in trip
     assert trip["created_by"] == str(owner)
     assert (await api.get("/api/v1/trips", headers=headers(outsider))).json() == []
     listed = (await api.get("/api/v1/trips", headers=headers(owner))).json()
@@ -63,42 +109,127 @@ async def test_create_and_member_visibility(
         ).status_code == 404
 
 
-async def test_join_is_case_insensitive_and_idempotent(
-    api: httpx.AsyncClient, people: list[UUID]
+async def test_owner_adds_a_friend_who_then_sees_the_album(
+    api: httpx.AsyncClient,
+    people: list[UUID],
+    session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     owner, friend, _ = people
+    await befriend(session_factory, friend, owner)
     trip = await create_trip(api, owner)
-    url = f"/api/v1/trips/{trip['id']}/join"
-    assert (
-        await api.post(url, json={"invite_code": "WRONG123"}, headers=headers(friend))
-    ).status_code == 404
-    for _ in range(2):
-        response = await api.post(
-            url,
-            json={"invite_code": trip["invite_code"].lower()},
-            headers=headers(friend),
+    added = await add_member(api, owner, trip["id"], friend)
+    assert added.status_code == 201, added.text
+    assert added.json()["user_id"] == str(friend)
+    assert added.json()["dump_id"] == "friend"
+    assert added.json()["role"] == "member"
+    assert "email" not in added.json()
+    again = await add_member(api, owner, trip["id"], friend)
+    assert again.status_code == 200
+    assert await member_ids(api, friend, trip["id"]) == [str(owner), str(friend)]
+    listed = (await api.get("/api/v1/trips", headers=headers(friend))).json()
+    assert [t["id"] for t in listed] == [trip["id"]]
+
+
+async def test_only_friends_can_be_added(
+    api: httpx.AsyncClient,
+    people: list[UUID],
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    owner, friend, stranger = people
+    trip = await create_trip(api, owner)
+    async with session_factory() as session:
+        session.add(
+            Friendship(requester_id=owner, addressee_id=friend, status="pending")
         )
-        assert response.status_code == 200
-    members = (
-        await api.get(f"/api/v1/trips/{trip['id']}/members", headers=headers(friend))
-    ).json()
-    assert len(members) == 2
-    assert (
-        await api.get(f"/api/v1/trips/{trip['id']}", headers=headers(friend))
-    ).status_code == 200
+        await session.commit()
+    for user_id in [stranger, friend, uuid4()]:  # pending isn't enough; nobody
+        response = await add_member(api, owner, trip["id"], user_id)
+        assert response.status_code == 422
+        assert response.json()["detail"] == "Only your friends can be added"
+    assert await member_ids(api, owner, trip["id"]) == [str(owner)]
+
+
+async def test_only_the_owner_manages_members(
+    api: httpx.AsyncClient,
+    people: list[UUID],
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    owner, friend, stranger = people
+    await befriend(session_factory, owner, friend)
+    await befriend(session_factory, friend, stranger)
+    trip = await create_trip(api, owner)
+    await add_member(api, owner, trip["id"], friend)
+    url = f"/api/v1/trips/{trip['id']}/members"
+    assert (await add_member(api, friend, trip["id"], stranger)).status_code == 403
+    assert (await add_member(api, stranger, trip["id"], friend)).status_code == 404
+    removal = f"{url}/{friend}"
+    assert (await api.delete(removal, headers=headers(friend))).status_code == 403
+    assert (await api.delete(removal, headers=headers(stranger))).status_code == 404
+    assert await member_ids(api, owner, trip["id"]) == [str(owner), str(friend)]
+
+
+async def test_owner_removes_a_member_whose_photos_stay(
+    api: httpx.AsyncClient,
+    people: list[UUID],
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """User decision (TASK-56): a removed member's uploads stay in the album."""
+    owner, friend, _ = people
+    await befriend(session_factory, owner, friend)
+    trip = await create_trip(api, owner)
+    await add_member(api, owner, trip["id"], friend)
+    async with session_factory() as session:
+        photo = photo_by(trip["id"], friend)
+        session.add(photo)
+        await session.commit()
+    url = f"/api/v1/trips/{trip['id']}"
+    removed = await api.delete(f"{url}/members/{friend}", headers=headers(owner))
+    assert removed.status_code == 204
+    assert (await api.get(url, headers=headers(friend))).status_code == 404
+    assert await member_ids(api, owner, trip["id"]) == [str(owner)]
+    async with session_factory() as session:
+        assert await session.get(Photo, photo.id) is not None
+    again = await api.delete(f"{url}/members/{friend}", headers=headers(owner))
+    assert again.status_code == 404
+
+
+async def test_owner_cannot_be_removed(
+    api: httpx.AsyncClient, people: list[UUID]
+) -> None:
+    owner = people[0]
+    trip = await create_trip(api, owner)
+    response = await api.delete(
+        f"/api/v1/trips/{trip['id']}/members/{owner}", headers=headers(owner)
+    )
+    assert response.status_code == 422
+    assert response.json()["detail"] == "The owner can't be removed"
+    assert await member_ids(api, owner, trip["id"]) == [str(owner)]
+
+
+async def test_unfriending_does_not_remove_from_albums(
+    api: httpx.AsyncClient,
+    people: list[UUID],
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    owner, friend, _ = people
+    await befriend(session_factory, owner, friend)
+    trip = await create_trip(api, owner)
+    await add_member(api, owner, trip["id"], friend)
+    gone = await api.delete(f"/api/v1/friends/{owner}", headers=headers(friend))
+    assert gone.status_code == 204
+    assert await member_ids(api, friend, trip["id"]) == [str(owner), str(friend)]
 
 
 async def test_only_owner_can_update(
-    api: httpx.AsyncClient, people: list[UUID]
+    api: httpx.AsyncClient,
+    people: list[UUID],
+    session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     owner, friend, outsider = people
     trip = await create_trip(api, owner)
     url = f"/api/v1/trips/{trip['id']}"
-    await api.post(
-        url + "/join",
-        json={"invite_code": trip["invite_code"]},
-        headers=headers(friend),
-    )
+    await befriend(session_factory, owner, friend)
+    await add_member(api, owner, trip["id"], friend)
     body = TRIP | {"name": "Updated"}
     assert (await api.patch(url, json=body, headers=headers(friend))).status_code == 403
     assert (
@@ -213,37 +344,19 @@ async def test_trip_with_long_saved_description_still_loads(
         assert response.status_code == 200, response.text
 
 
-async def test_simultaneous_joins_create_one_membership(
-    api: httpx.AsyncClient, people: list[UUID]
+async def test_simultaneous_adds_create_one_membership(
+    api: httpx.AsyncClient,
+    people: list[UUID],
+    session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     owner, friend, _ = people
+    await befriend(session_factory, owner, friend)
     trip = await create_trip(api, owner)
     responses = await asyncio.gather(
-        *[
-            api.post(
-                f"/api/v1/trips/{trip['id']}/join",
-                json={"invite_code": trip["invite_code"]},
-                headers=headers(friend),
-            )
-            for _ in range(3)
-        ]
+        *[add_member(api, owner, trip["id"], friend) for _ in range(3)]
     )
-    assert all(response.status_code == 200 for response in responses)
-    members = (
-        await api.get(f"/api/v1/trips/{trip['id']}/members", headers=headers(owner))
-    ).json()
-    assert len(members) == 2
-
-
-async def test_invite_collision_retries(
-    api: httpx.AsyncClient, people: list[UUID], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    codes = iter(["AAAA1111", "AAAA1111", "BBBB2222"])
-    monkeypatch.setattr(trip_service, "generate_invite_code", lambda: next(codes))
-    first = await create_trip(api, people[0])
-    second = await create_trip(api, people[0])
-    assert first["invite_code"] == "AAAA1111"
-    assert second["invite_code"] == "BBBB2222"
+    assert sorted(r.status_code for r in responses) == [200, 200, 201]
+    assert await member_ids(api, owner, trip["id"]) == [str(owner), str(friend)]
 
 
 async def test_cover_must_belong_to_trip(
@@ -287,21 +400,13 @@ async def test_cover_must_belong_to_trip(
     assert result.json()["cover_photo_id"] == str(photos[0].id)
 
 
-async def test_owner_rejoining_does_not_lose_owner_role(
-    api: httpx.AsyncClient,
-    people: list[UUID],
+async def test_adding_the_owner_keeps_owner_role(
+    api: httpx.AsyncClient, people: list[UUID]
 ) -> None:
     trip = await create_trip(api, people[0])
-    url = f"/api/v1/trips/{trip['id']}"
-    assert (
-        await api.post(
-            url + "/join",
-            json={"invite_code": trip["invite_code"]},
-            headers=headers(people[0]),
-        )
-    ).status_code == 200
-    members = (await api.get(url + "/members", headers=headers(people[0]))).json()
-    assert len(members) == 1 and members[0]["role"] == "owner"
+    response = await add_member(api, people[0], trip["id"], people[0])
+    assert response.status_code == 200
+    assert response.json()["role"] == "owner"
 
 
 TRIP_ROUTES = [
@@ -309,7 +414,8 @@ TRIP_ROUTES = [
     ("get", "/api/v1/trips"),
     ("get", "/api/v1/trips/{id}"),
     ("patch", "/api/v1/trips/{id}"),
-    ("post", "/api/v1/trips/{id}/join"),
+    ("post", "/api/v1/trips/{id}/members"),
+    ("delete", "/api/v1/trips/{id}/members/{id}"),
     ("get", "/api/v1/trips/{id}/members"),
 ]
 
@@ -318,7 +424,11 @@ TRIP_ROUTES = [
 async def test_trip_routes_require_login(
     api: httpx.AsyncClient, method: str, path: str
 ) -> None:
-    kwargs = {"json": TRIP} if method in ["post", "patch"] else {}
+    kwargs = (
+        {"json": TRIP | {"user_id": str(uuid4())}}
+        if method in ["post", "patch"]
+        else {}
+    )
     response = await api.request(method, path.format(id=uuid4()), **kwargs)
     assert response.status_code == 401
 
@@ -335,7 +445,11 @@ async def test_trip_routes_require_a_dump_id(
     async with session_factory() as session:
         session.add(newcomer)
         await session.commit()
-    kwargs = {"json": TRIP} if method in ["post", "patch"] else {}
+    kwargs = (
+        {"json": TRIP | {"user_id": str(uuid4())}}
+        if method in ["post", "patch"]
+        else {}
+    )
     response = await api.request(
         method, path.format(id=uuid4()), headers=headers(newcomer.id), **kwargs
     )

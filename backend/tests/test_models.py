@@ -214,3 +214,20 @@ def test_friendships_migration_sql(monkeypatch: pytest.MonkeyPatch) -> None:
     assert "uq_friendships_pair" in sql
     assert "UPDATE alembic_version SET version_num='0007'" in sql
     assert "DROP" not in sql
+
+
+def test_remove_invite_codes_migration_sql(monkeypatch: pytest.MonkeyPatch) -> None:
+    """TASK-62: 0008 drops invite codes and nothing else."""
+    monkeypatch.setenv("DATABASE_URL", "postgresql+asyncpg://localhost/dump_test")
+    backend = Path(__file__).resolve().parents[1]
+    output = StringIO()
+    command.upgrade(
+        Config(str(backend / "alembic.ini"), output_buffer=output),
+        "0007:0008",
+        sql=True,
+    )
+    sql = output.getvalue()
+    assert "DROP INDEX uq_trips_invite_code_lower" in sql
+    assert "ALTER TABLE trips DROP COLUMN invite_code" in sql
+    assert "DROP TABLE" not in sql
+    assert "UPDATE alembic_version SET version_num='0008'" in sql

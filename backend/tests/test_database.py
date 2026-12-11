@@ -68,7 +68,7 @@ async def test_upgrade_from_original_0001_preserves_rows(
     database: AsyncConnection,
     already_renamed: bool,
 ) -> None:
-    user_id, trip_id = await seed_trip(database)
+    user_id, trip_id = await seed_trip(database, invite_code="AbCd1234")
     members = Base.metadata.tables["trip_members"]
     await database.execute(members.insert().values(trip_id=trip_id, user_id=user_id))
     if already_renamed:
@@ -115,24 +115,14 @@ async def test_upgrade_from_original_0001_preserves_rows(
     assert changes == []
 
 
-@pytest.mark.parametrize(
-    "change",
-    [
-        {"invite_code": "aBcD1234"},
-        {"invite_code": "bad-code"},
-        {"date_end": date(2026, 11, 30)},
-    ],
-)
-async def test_trip_constraints(database: AsyncConnection, change: dict) -> None:
+async def test_trip_date_range_constraint(database: AsyncConnection) -> None:
     user_id, _ = await seed_trip(database)
     values = dict(
         name="Invalid trip",
         date_start=date(2026, 12, 1),
-        date_end=date(2026, 12, 2),
-        invite_code="Other123",
+        date_end=date(2026, 11, 30),
         created_by=user_id,
     )
-    values.update(change)
     with pytest.raises(DBAPIError):
         async with database.begin_nested():
             await database.execute(
@@ -347,3 +337,31 @@ async def test_friendship_status_matches_accepted_time(
             ),
             {"id": uuid4(), "a": a, "b": b, "status": status, "accepted": accepted},
         )
+
+
+@pytest.mark.parametrize("database", ["0007"], indirect=True)
+async def test_upgrade_to_0008_keeps_trips_and_drops_invite_codes(
+    database: AsyncConnection,
+) -> None:
+    """TASK-62: invite codes go; trips and members stay."""
+    user_id, trip_id = await seed_trip(database, invite_code="AbCd1234")
+    await database.commit()
+
+    def upgrade(connection: Connection) -> None:
+        config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
+        config.attributes["connection"] = connection
+        command.upgrade(config, "0008")
+
+    await database.run_sync(upgrade)
+    await database.commit()
+    name = await database.scalar(
+        text("SELECT name FROM trips WHERE id = :id"), {"id": trip_id}
+    )
+    assert name == "Trip"
+    columns = await database.scalars(
+        text(
+            "SELECT column_name FROM information_schema.columns "
+            "WHERE table_schema = current_schema() AND table_name = 'trips'"
+        )
+    )
+    assert "invite_code" not in set(columns)

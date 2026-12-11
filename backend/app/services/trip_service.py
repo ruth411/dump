@@ -1,45 +1,27 @@
-"""Trip membership and owner-only trip management."""
+"""Albums (trips): members see them; only the owner manages them."""
 
-import secrets
-import string
-from uuid import UUID, uuid4
+from uuid import UUID
 
 from fastapi import HTTPException
-from sqlalchemy import func, select
+from sqlalchemy import Select, delete, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.engine import RowMapping
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import Photo, Trip, TripMember, User
 from app.schemas.trips import TripCreate, TripUpdate
-
-
-def generate_invite_code() -> str:
-    """Generate an unpredictable code compatible with the database constraint."""
-    return "".join(
-        secrets.choice(string.ascii_uppercase + string.digits) for _ in range(8)
-    )
+from app.services.friend_service import are_friends
 
 
 async def create_trip(session: AsyncSession, user_id: UUID, body: TripCreate) -> Trip:
     """Create the trip and its owner membership in one transaction."""
-    for _ in range(5):
-        trip = await session.scalar(
-            insert(Trip)
-            .values(
-                **body.model_dump(),
-                id=uuid4(),
-                created_by=user_id,
-                invite_code=generate_invite_code(),
-            )
-            .on_conflict_do_nothing(index_elements=[func.lower(Trip.invite_code)])
-            .returning(Trip)
-        )
-        if trip is not None:
-            session.add(TripMember(trip_id=trip.id, user_id=user_id, role="owner"))
-            await session.commit()
-            return trip
-    raise HTTPException(503, "Could not generate an invite code; please retry")
+    trip = Trip(**body.model_dump(), created_by=user_id)
+    session.add(trip)
+    await session.flush()
+    session.add(TripMember(trip_id=trip.id, user_id=user_id, role="owner"))
+    await session.commit()
+    await session.refresh(trip)
+    return trip
 
 
 async def list_trips(session: AsyncSession, user_id: UUID) -> list[Trip]:
@@ -68,6 +50,17 @@ async def get_trip(session: AsyncSession, trip_id: UUID, user_id: UUID) -> Trip:
     return trip
 
 
+async def get_owned_trip(session: AsyncSession, trip_id: UUID, user_id: UUID) -> Trip:
+    """404 for non-members, 403 for members who are not the owner.
+
+    trips.created_by is the single source of truth for ownership.
+    """
+    trip = await get_trip(session, trip_id, user_id)
+    if trip.created_by != user_id:
+        raise HTTPException(403, "Only the album owner can do this")
+    return trip
+
+
 async def update_trip(
     session: AsyncSession,
     trip_id: UUID,
@@ -75,9 +68,7 @@ async def update_trip(
     body: TripUpdate,
 ) -> Trip:
     """Only the owner can edit; only the fields sent change (TASK-58)."""
-    trip = await get_trip(session, trip_id, user_id)
-    if trip.created_by != user_id:
-        raise HTTPException(403, "Only the trip owner can update this trip")
+    trip = await get_owned_trip(session, trip_id, user_id)
     changes = body.model_dump(exclude_unset=True)
     start = changes.get("date_start", trip.date_start)
     end = changes.get("date_end", trip.date_end)
@@ -98,34 +89,47 @@ async def update_trip(
     return trip
 
 
-async def join_trip(
-    session: AsyncSession,
-    trip_id: UUID,
-    user_id: UUID,
-    invite_code: str,
-) -> Trip:
-    """Match the invite and add one membership, including concurrent retries."""
-    trip = await session.scalar(
-        select(Trip)
-        .where(
-            Trip.id == trip_id,
-            func.lower(Trip.invite_code) == invite_code.lower(),
+async def add_member(
+    session: AsyncSession, trip_id: UUID, owner_id: UUID, user_id: UUID
+) -> tuple[RowMapping, bool]:
+    """The owner adds a friend; no acceptance step. (member, newly added).
+
+    Adding someone who is already a member changes nothing.
+    """
+    await get_owned_trip(session, trip_id, owner_id)
+    created = False
+    if await _member(session, trip_id, user_id) is None:
+        if not await are_friends(session, owner_id, user_id):
+            raise HTTPException(422, "Only your friends can be added")
+        inserted = await session.scalar(
+            insert(TripMember)
+            .values(trip_id=trip_id, user_id=user_id, role="member")
+            .on_conflict_do_nothing(constraint="uq_trip_members_trip_id_user_id")
+            .returning(TripMember.id)
         )
-        .with_for_update()
-    )
-    if trip is None:
-        raise HTTPException(404, "Trip or invite not found")
-    await session.execute(
-        insert(TripMember)
-        .values(
-            trip_id=trip_id,
-            user_id=user_id,
-            role="member",
-        )
-        .on_conflict_do_nothing(constraint="uq_trip_members_trip_id_user_id")
+        await session.commit()
+        created = inserted is not None
+    member = await _member(session, trip_id, user_id)
+    if member is None:  # removed again by a simultaneous request
+        raise HTTPException(409, "Membership changed; please retry")
+    return member, created
+
+
+async def remove_member(
+    session: AsyncSession, trip_id: UUID, owner_id: UUID, user_id: UUID
+) -> None:
+    """The owner removes a member, who loses access; their photos stay."""
+    trip = await get_owned_trip(session, trip_id, owner_id)
+    if user_id == trip.created_by:
+        raise HTTPException(422, "The owner can't be removed")
+    gone = await session.scalar(
+        delete(TripMember)
+        .where(TripMember.trip_id == trip_id, TripMember.user_id == user_id)
+        .returning(TripMember.id)
     )
     await session.commit()
-    return trip
+    if gone is None:
+        raise HTTPException(404, "Not a member of this album")
 
 
 async def list_members(
@@ -135,7 +139,21 @@ async def list_members(
 ) -> list[RowMapping]:
     """Return public member profiles after checking access to the trip."""
     await get_trip(session, trip_id, user_id)
+    result = await session.execute(_members(trip_id))
+    return list(result.mappings().all())
+
+
+async def _member(
+    session: AsyncSession, trip_id: UUID, user_id: UUID
+) -> RowMapping | None:
     result = await session.execute(
+        _members(trip_id).where(TripMember.user_id == user_id)
+    )
+    return result.mappings().one_or_none()
+
+
+def _members(trip_id: UUID) -> Select:
+    return (
         select(
             TripMember.user_id,
             User.dump_id,
@@ -148,4 +166,3 @@ async def list_members(
         .where(TripMember.trip_id == trip_id)
         .order_by(TripMember.joined_at, TripMember.user_id)
     )
-    return list(result.mappings().all())

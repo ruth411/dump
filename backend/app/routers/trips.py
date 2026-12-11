@@ -2,14 +2,14 @@
 
 from uuid import UUID
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Response
 from sqlalchemy.engine import RowMapping
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_session
 from app.dependencies import require_dump_id
 from app.models import Trip, User
-from app.schemas.trips import JoinRequest, MemberOut, TripCreate, TripOut, TripUpdate
+from app.schemas.trips import MemberAdd, MemberOut, TripCreate, TripOut, TripUpdate
 from app.services import trip_service
 
 router = APIRouter(prefix="/api/v1/trips", tags=["trips"])
@@ -51,16 +51,6 @@ async def update_trip(
     return await trip_service.update_trip(session, trip_id, user.id, body)
 
 
-@router.post("/{trip_id}/join", response_model=TripOut)
-async def join_trip(
-    trip_id: UUID,
-    body: JoinRequest,
-    session: AsyncSession = Depends(get_session),  # noqa: B008
-    user: User = Depends(require_dump_id),  # noqa: B008
-) -> Trip:
-    return await trip_service.join_trip(session, trip_id, user.id, body.invite_code)
-
-
 @router.get("/{trip_id}/members", response_model=list[MemberOut])
 async def list_members(
     trip_id: UUID,
@@ -68,3 +58,32 @@ async def list_members(
     user: User = Depends(require_dump_id),  # noqa: B008
 ) -> list[RowMapping]:
     return await trip_service.list_members(session, trip_id, user.id)
+
+
+@router.post("/{trip_id}/members", status_code=201, response_model=MemberOut)
+async def add_member(
+    trip_id: UUID,
+    body: MemberAdd,
+    response: Response,
+    session: AsyncSession = Depends(get_session),  # noqa: B008
+    user: User = Depends(require_dump_id),  # noqa: B008
+) -> RowMapping:
+    """Owner only. 201 when added; 200 when they were already a member."""
+    member, created = await trip_service.add_member(
+        session, trip_id, user.id, body.user_id
+    )
+    if not created:
+        response.status_code = 200
+    return member
+
+
+@router.delete("/{trip_id}/members/{user_id}", status_code=204)
+async def remove_member(
+    trip_id: UUID,
+    user_id: UUID,
+    session: AsyncSession = Depends(get_session),  # noqa: B008
+    user: User = Depends(require_dump_id),  # noqa: B008
+) -> Response:
+    """Owner only; the owner can't be removed. The member's photos stay."""
+    await trip_service.remove_member(session, trip_id, user.id, user_id)
+    return Response(status_code=204)

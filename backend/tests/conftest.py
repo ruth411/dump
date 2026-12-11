@@ -27,7 +27,7 @@ from alembic import command
 from app.config import Settings
 from app.database import get_session
 from app.main import create_app
-from app.models import Base, User
+from app.models import User
 from app.services.tokens import create_access_token
 
 
@@ -81,24 +81,31 @@ async def schema_snapshot(connection: AsyncConnection, schema: str) -> set[tuple
     return {tuple(row) for row in rows}
 
 
-async def seed_trip(database: AsyncConnection) -> tuple[UUID, UUID]:
+async def seed_trip(
+    database: AsyncConnection, invite_code: str | None = None
+) -> tuple[UUID, UUID]:
+    """A user and their trip. Pass invite_code for schemas before 0008."""
     user_id, trip_id = uuid4(), uuid4()
     await database.execute(
-        Base.metadata.tables["users"]
-        .insert()
-        .values(id=user_id, email="member@example.com", display_name="Member")
+        text(
+            "INSERT INTO users (id, email, display_name) "
+            "VALUES (:id, 'member@example.com', 'Member')"
+        ),
+        {"id": user_id},
     )
+    columns = "id, name, date_start, date_end, created_by"
+    values = ":id, 'Trip', :start, :end, :user"
+    if invite_code is not None:
+        columns, values = columns + ", invite_code", values + ", :code"
     await database.execute(
-        Base.metadata.tables["trips"]
-        .insert()
-        .values(
-            id=trip_id,
-            name="Trip",
-            date_start=date(2026, 12, 1),
-            date_end=date(2026, 12, 2),
-            invite_code="AbCd1234",
-            created_by=user_id,
-        )
+        text(f"INSERT INTO trips ({columns}) VALUES ({values})"),  # noqa: S608
+        {
+            "id": trip_id,
+            "start": date(2026, 12, 1),
+            "end": date(2026, 12, 2),
+            "user": user_id,
+            "code": invite_code,
+        },
     )
     return user_id, trip_id
 

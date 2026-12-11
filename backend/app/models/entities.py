@@ -136,7 +136,7 @@ class RefreshToken(Base):
 
 
 class Trip(Base):
-    """Shared photo album and invitation code."""
+    """Shared photo album; the owner adds friends as members (TASK-62)."""
 
     __tablename__ = "trips"
 
@@ -148,18 +148,14 @@ class Trip(Base):
     )
     date_start: Mapped[date]
     date_end: Mapped[date]
-    invite_code: Mapped[str] = mapped_column(String(8))
+    # The owner. Only the owner edits, adds and removes members, and deletes.
     created_by: Mapped[UUID] = mapped_column(ForeignKey("users.id"), index=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
     members: Mapped[list["TripMember"]] = relationship(lazy="raise")
 
-    __table_args__ = (
-        CheckConstraint("date_end >= date_start", name="date_range"),
-        CheckConstraint("invite_code ~ '^[A-Za-z0-9]{8}$'", name="invite_code_format"),
-        Index("uq_trips_invite_code_lower", func.lower(invite_code), unique=True),
-    )
+    __table_args__ = (CheckConstraint("date_end >= date_start", name="date_range"),)
 
 
 class TripMember(Base):

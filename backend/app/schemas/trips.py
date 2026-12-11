@@ -75,20 +75,13 @@ class TripOut(BaseModel):
     cover_photo_id: UUID | None
     created_by: UUID
     created_at: datetime
-    invite_code: str
 
 
-class JoinRequest(BaseModel):
-    """Eight ASCII alphanumeric characters, matched case-insensitively."""
+class MemberAdd(BaseModel):
+    """The owner adds one of their friends (TASK-62)."""
 
     model_config = ConfigDict(extra="forbid")
-    invite_code: str = Field(pattern=r"^[A-Za-z0-9]{8}$")
-
-    @field_validator("invite_code")
-    @classmethod
-    def uppercase(cls, value: str) -> str:
-        """Normalize only after the ASCII format has been validated."""
-        return value.upper()
+    user_id: UUID
 
 
 class MemberOut(BaseModel):
