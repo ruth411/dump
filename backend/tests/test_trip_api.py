@@ -9,9 +9,19 @@ import httpx
 import pytest
 import pytest_asyncio
 from conftest import auth_headers as headers
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.models import Friendship, Photo, Trip, User
+from app.models import (
+    DuplicateGroup,
+    FaceCluster,
+    FaceDetection,
+    Friendship,
+    Photo,
+    Trip,
+    TripMember,
+    User,
+)
 
 pytestmark = pytest.mark.skipif(
     not os.getenv("TEST_DATABASE_URL"),
@@ -409,6 +419,121 @@ async def test_adding_the_owner_keeps_owner_role(
     assert response.json()["role"] == "owner"
 
 
+async def test_member_leaves_and_their_photos_stay(
+    api: httpx.AsyncClient,
+    people: list[UUID],
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """TASK-56: leaving ends access only; uploads stay for everyone else."""
+    owner, friend, _ = people
+    await befriend(session_factory, owner, friend)
+    trip = await create_trip(api, owner)
+    await add_member(api, owner, trip["id"], friend)
+    async with session_factory() as session:
+        photo = photo_by(trip["id"], friend)
+        session.add(photo)
+        await session.commit()
+    url = f"/api/v1/trips/{trip['id']}"
+    left = await api.post(f"{url}/leave", headers=headers(friend))
+    assert left.status_code == 204
+    assert (await api.get(url, headers=headers(friend))).status_code == 404
+    assert (await api.get("/api/v1/trips", headers=headers(friend))).json() == []
+    assert await member_ids(api, owner, trip["id"]) == [str(owner)]
+    async with session_factory() as session:
+        assert await session.get(Photo, photo.id) is not None
+    again = await api.post(f"{url}/leave", headers=headers(friend))
+    assert again.status_code == 404
+
+
+async def test_owner_cannot_leave(api: httpx.AsyncClient, people: list[UUID]) -> None:
+    """User decision (TASK-56): the owner can only delete the album."""
+    trip = await create_trip(api, people[0])
+    url = f"/api/v1/trips/{trip['id']}"
+    response = await api.post(f"{url}/leave", headers=headers(people[0]))
+    assert response.status_code == 422
+    assert (
+        response.json()["detail"] == "The owner can't leave; delete the album instead"
+    )
+    assert (await api.get(url, headers=headers(people[0]))).status_code == 200
+
+
+async def test_only_the_owner_can_delete(
+    api: httpx.AsyncClient,
+    people: list[UUID],
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    owner, friend, stranger = people
+    await befriend(session_factory, owner, friend)
+    trip = await create_trip(api, owner)
+    await add_member(api, owner, trip["id"], friend)
+    url = f"/api/v1/trips/{trip['id']}"
+    assert (await api.delete(url, headers=headers(friend))).status_code == 403
+    assert (await api.delete(url, headers=headers(stranger))).status_code == 404
+    assert (await api.get(url, headers=headers(friend))).status_code == 200
+
+
+async def test_owner_deletes_the_whole_album(
+    api: httpx.AsyncClient,
+    people: list[UUID],
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """TASK-56: everything in the album goes, whoever uploaded it."""
+    owner, friend, _ = people
+    await befriend(session_factory, owner, friend)
+    trip = await create_trip(api, owner)
+    kept = await create_trip(api, owner)
+    await add_member(api, owner, trip["id"], friend)
+    async with session_factory() as session:
+        photos = [photo_by(trip["id"], owner), photo_by(trip["id"], friend)]
+        other_photo = photo_by(kept["id"], owner)
+        session.add_all([*photos, other_photo])
+        await session.flush()
+        group = DuplicateGroup(trip_id=UUID(trip["id"]), best_photo_id=photos[0].id)
+        session.add(group)
+        await session.flush()
+        photos[1].duplicate_group_id = group.id
+        face = FaceDetection(
+            photo_id=photos[1].id,
+            bounding_box={"x": 0.1, "y": 0.1, "w": 0.2, "h": 0.2},
+            embedding=[0.0] * 512,
+            confidence=0.9,
+        )
+        session.add(face)
+        await session.flush()
+        cluster = FaceCluster(
+            trip_id=UUID(trip["id"]), representative_face_id=face.id, claimed_by=friend
+        )
+        session.add(cluster)
+        await session.flush()
+        face.cluster_id = cluster.id
+        row = await session.get_one(Trip, UUID(trip["id"]))
+        row.cover_photo_id = photos[0].id
+        await session.commit()
+    url = f"/api/v1/trips/{trip['id']}"
+    deleted = await api.delete(url, headers=headers(owner))
+    assert deleted.status_code == 204, deleted.text
+    for person in [owner, friend]:
+        assert (await api.get(url, headers=headers(person))).status_code == 404
+    listed = (await api.get("/api/v1/trips", headers=headers(owner))).json()
+    assert [t["id"] for t in listed] == [kept["id"]]
+    async with session_factory() as session:
+        trip_id = UUID(trip["id"])
+        for model, column in [
+            (Trip, Trip.id),
+            (TripMember, TripMember.trip_id),
+            (Photo, Photo.trip_id),
+            (FaceCluster, FaceCluster.trip_id),
+            (DuplicateGroup, DuplicateGroup.trip_id),
+        ]:
+            count = await session.scalar(
+                select(func.count()).select_from(model).where(column == trip_id)
+            )
+            assert count == 0, model.__name__
+        assert await session.get(FaceDetection, face.id) is None
+        assert await session.get(Photo, other_photo.id) is not None
+    assert (await api.delete(url, headers=headers(owner))).status_code == 404
+
+
 TRIP_ROUTES = [
     ("post", "/api/v1/trips"),
     ("get", "/api/v1/trips"),
@@ -416,6 +541,8 @@ TRIP_ROUTES = [
     ("patch", "/api/v1/trips/{id}"),
     ("post", "/api/v1/trips/{id}/members"),
     ("delete", "/api/v1/trips/{id}/members/{id}"),
+    ("post", "/api/v1/trips/{id}/leave"),
+    ("delete", "/api/v1/trips/{id}"),
     ("get", "/api/v1/trips/{id}/members"),
 ]
 

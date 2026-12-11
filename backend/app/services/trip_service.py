@@ -3,12 +3,20 @@
 from uuid import UUID
 
 from fastapi import HTTPException
-from sqlalchemy import Select, delete, select
+from sqlalchemy import Select, delete, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.engine import RowMapping
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import Photo, Trip, TripMember, User
+from app.models import (
+    DuplicateGroup,
+    FaceCluster,
+    FaceDetection,
+    Photo,
+    Trip,
+    TripMember,
+    User,
+)
 from app.schemas.trips import TripCreate, TripUpdate
 from app.services.friend_service import are_friends
 
@@ -130,6 +138,58 @@ async def remove_member(
     await session.commit()
     if gone is None:
         raise HTTPException(404, "Not a member of this album")
+
+
+async def leave_trip(session: AsyncSession, trip_id: UUID, user_id: UUID) -> None:
+    """A member leaves and loses access. Their photos and face tags stay.
+
+    User decision (TASK-56): the owner can't leave, only delete the album.
+    """
+    trip = await get_trip(session, trip_id, user_id)
+    if trip.created_by == user_id:
+        raise HTTPException(422, "The owner can't leave; delete the album instead")
+    await session.execute(
+        delete(TripMember).where(
+            TripMember.trip_id == trip_id, TripMember.user_id == user_id
+        )
+    )
+    await session.commit()
+
+
+async def delete_trip(session: AsyncSession, trip_id: UUID, owner_id: UUID) -> None:
+    """The owner deletes the album and everything in it, whoever uploaded it.
+
+    Stored photo files are not deleted yet: storage arrives with TASK-6.
+    """
+    await get_owned_trip(session, trip_id, owner_id)
+    # Lock the album so no one is added while it is being deleted.
+    await session.execute(select(Trip.id).where(Trip.id == trip_id).with_for_update())
+    photo_ids = select(Photo.id).where(Photo.trip_id == trip_id).scalar_subquery()
+    # Break the reference cycles first, then delete from the leaves inward.
+    await session.execute(
+        update(Trip).where(Trip.id == trip_id).values(cover_photo_id=None)
+    )
+    await session.execute(
+        update(DuplicateGroup)
+        .where(DuplicateGroup.trip_id == trip_id)
+        .values(best_photo_id=None)
+    )
+    await session.execute(
+        update(FaceDetection)
+        .where(FaceDetection.photo_id.in_(photo_ids))
+        .values(cluster_id=None)
+    )
+    await session.execute(delete(FaceCluster).where(FaceCluster.trip_id == trip_id))
+    await session.execute(
+        delete(FaceDetection).where(FaceDetection.photo_id.in_(photo_ids))
+    )
+    await session.execute(delete(Photo).where(Photo.trip_id == trip_id))
+    await session.execute(
+        delete(DuplicateGroup).where(DuplicateGroup.trip_id == trip_id)
+    )
+    await session.execute(delete(TripMember).where(TripMember.trip_id == trip_id))
+    await session.execute(delete(Trip).where(Trip.id == trip_id))
+    await session.commit()
 
 
 async def list_members(

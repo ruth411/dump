@@ -87,3 +87,25 @@ async def remove_member(
     """Owner only; the owner can't be removed. The member's photos stay."""
     await trip_service.remove_member(session, trip_id, user.id, user_id)
     return Response(status_code=204)
+
+
+@router.post("/{trip_id}/leave", status_code=204)
+async def leave_trip(
+    trip_id: UUID,
+    session: AsyncSession = Depends(get_session),  # noqa: B008
+    user: User = Depends(require_dump_id),  # noqa: B008
+) -> Response:
+    """Members only; the owner deletes instead. Their photos stay."""
+    await trip_service.leave_trip(session, trip_id, user.id)
+    return Response(status_code=204)
+
+
+@router.delete("/{trip_id}", status_code=204)
+async def delete_trip(
+    trip_id: UUID,
+    session: AsyncSession = Depends(get_session),  # noqa: B008
+    user: User = Depends(require_dump_id),  # noqa: B008
+) -> Response:
+    """Owner only: removes the album and every member's photos in it."""
+    await trip_service.delete_trip(session, trip_id, user.id)
+    return Response(status_code=204)
