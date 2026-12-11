@@ -10,6 +10,8 @@ import jwt
 ACCESS_TOKEN_TTL = timedelta(minutes=15)
 REFRESH_TOKEN_TTL = timedelta(days=30)
 _ALGORITHM = "HS256"
+# Only tokens this API issued; other HS256 tokens sharing the secret don't pass.
+ISSUER = "dump-api"
 
 
 class InvalidAccessToken(Exception):
@@ -22,6 +24,7 @@ def create_access_token(user_id: UUID, secret: str, now: datetime) -> str:
         "iat": now,
         "exp": now + ACCESS_TOKEN_TTL,
         "type": "access",
+        "iss": ISSUER,
     }
     return jwt.encode(claims, secret, algorithm=_ALGORITHM)
 
@@ -32,7 +35,8 @@ def decode_access_token(token: str, secret: str) -> UUID:
             token,
             secret,
             algorithms=[_ALGORITHM],
-            options={"require": ["exp", "iat", "sub", "type"]},
+            issuer=ISSUER,
+            options={"require": ["exp", "iat", "sub", "type", "iss"]},
         )
         if claims["type"] != "access":
             raise InvalidAccessToken("not an access token")

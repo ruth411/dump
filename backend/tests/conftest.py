@@ -116,6 +116,7 @@ def make_apple_token(key: rsa.RSAPrivateKey, **overrides: object) -> str:
         "aud": TEST_BUNDLE_ID,
         "sub": "apple-sub-1",
         "email": "a@privaterelay.appleid.com",
+        "email_verified": True,
         "nonce": hashlib.sha256(TEST_NONCE.encode()).hexdigest(),
         "iat": now,
         "exp": now + 300,

@@ -1,5 +1,6 @@
 """Apple identity token verification against a local fake Apple key."""
 
+import json
 import time
 
 import jwt
@@ -23,7 +24,22 @@ async def test_valid_token(apple_key: rsa.RSAPrivateKey) -> None:
     identity = await verifier_for(apple_key).verify(
         make_apple_token(apple_key), TEST_NONCE
     )
-    assert identity == AppleIdentity("apple-sub-1", "a@privaterelay.appleid.com")
+    assert identity == AppleIdentity(
+        "apple-sub-1", "a@privaterelay.appleid.com", email_verified=True
+    )
+
+
+@pytest.mark.parametrize(
+    ("claim", "verified"),
+    [(True, True), ("true", True), (False, False), ("false", False), (None, False)],
+)
+async def test_email_verified_claim(
+    apple_key: rsa.RSAPrivateKey, claim: object, verified: bool
+) -> None:
+    """TASK-69: Apple sends email_verified as a boolean or as a string."""
+    token = make_apple_token(apple_key, email_verified=claim)
+    identity = await verifier_for(apple_key).verify(token, TEST_NONCE)
+    assert identity.email_verified is verified
 
 
 async def test_token_without_email(apple_key: rsa.RSAPrivateKey) -> None:
@@ -69,3 +85,24 @@ async def test_key_lookup_failure_is_invalid_token(
         await AppleTokenVerifier(TEST_BUNDLE_ID, unknown_key).verify(token, TEST_NONCE)
     with pytest.raises(AppleKeysUnavailable):
         await AppleTokenVerifier(TEST_BUNDLE_ID, network_down).verify(token, TEST_NONCE)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        json.JSONDecodeError("Expecting value", "<html>", 0),
+        jwt.PyJWKSetError("The JWK Set did not contain any usable keys"),
+    ],
+)
+async def test_broken_key_response_is_unavailable(
+    apple_key: rsa.RSAPrivateKey, error: Exception
+) -> None:
+    """TASK-69: a garbled reply from Apple is Apple's outage (503), not a bad token."""
+
+    def broken(_: str) -> object:
+        raise error
+
+    with pytest.raises(AppleKeysUnavailable):
+        await AppleTokenVerifier(TEST_BUNDLE_ID, broken).verify(
+            make_apple_token(apple_key), TEST_NONCE
+        )

@@ -24,10 +24,14 @@ def test_access_token_round_trip() -> None:
     assert decode_access_token(token, SECRET) == user_id
     claims = jwt.decode(token, SECRET, algorithms=["HS256"])
     assert claims["type"] == "access"
+    assert claims["iss"] == "dump-api"
     assert claims["exp"] - claims["iat"] == ACCESS_TOKEN_TTL.total_seconds() == 900
 
 
-@pytest.mark.parametrize("case", ["expired", "wrong_secret", "refresh_type", "bad_sub"])
+@pytest.mark.parametrize(
+    "case",
+    ["expired", "wrong_secret", "refresh_type", "bad_sub", "no_issuer", "other_issuer"],
+)
 def test_access_token_rejected(case: str) -> None:
     now = datetime.now(UTC)
     if case == "expired":
@@ -35,10 +39,20 @@ def test_access_token_rejected(case: str) -> None:
     elif case == "wrong_secret":
         token = create_access_token(uuid4(), "o" * 32, now)
     else:
-        claims = {"sub": str(uuid4()), "iat": now, "exp": now + ACCESS_TOKEN_TTL}
+        claims = {
+            "sub": str(uuid4()),
+            "iat": now,
+            "exp": now + ACCESS_TOKEN_TTL,
+            "iss": "dump-api",
+        }
         claims["type"] = "refresh" if case == "refresh_type" else "access"
         if case == "bad_sub":
             claims["sub"] = "not-a-uuid"
+        if case == "no_issuer":
+            del claims["iss"]
+        if case == "other_issuer":
+            # TASK-69: another service's HS256 token signed with the same secret.
+            claims["iss"] = "other-service"
         token = jwt.encode(claims, SECRET, algorithm="HS256")
     with pytest.raises(InvalidAccessToken):
         decode_access_token(token, SECRET)

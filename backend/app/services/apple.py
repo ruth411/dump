@@ -22,6 +22,8 @@ class AppleIdentity:
 
     sub: str
     email: str | None
+    # Apple says it confirmed the address; required to join an existing account.
+    email_verified: bool = False
 
 
 class InvalidAppleToken(Exception):
@@ -49,6 +51,13 @@ class AppleTokenVerifier:
         try:
             # Key lookup may block on the network; keep it off the event loop.
             key = await asyncio.to_thread(self._key_resolver, identity_token)
+        except (jwt.PyJWKClientConnectionError, jwt.PyJWKSetError) as error:
+            raise AppleKeysUnavailable from error
+        except jwt.PyJWTError as error:  # e.g. unknown key ID, malformed token
+            raise InvalidAppleToken from error
+        except ValueError as error:  # Apple's reply was not valid JSON
+            raise AppleKeysUnavailable from error
+        try:
             claims = jwt.decode(
                 identity_token,
                 key,
@@ -57,12 +66,14 @@ class AppleTokenVerifier:
                 issuer=APPLE_ISSUER,
                 options={"require": ["exp", "iat", "sub", "nonce"]},
             )
-        except jwt.PyJWKClientConnectionError as error:
-            raise AppleKeysUnavailable from error
         except (jwt.PyJWTError, ValueError, TypeError) as error:
             raise InvalidAppleToken from error
         expected = hashlib.sha256(nonce.encode()).hexdigest()
         if not hmac.compare_digest(str(claims["nonce"]), expected):
             raise InvalidAppleToken("nonce mismatch")
         email = claims.get("email")
-        return AppleIdentity(sub=str(claims["sub"]), email=email or None)
+        # Apple has sent this claim both as a JSON boolean and as "true".
+        verified = claims.get("email_verified") in (True, "true")
+        return AppleIdentity(
+            sub=str(claims["sub"]), email=email or None, email_verified=verified
+        )

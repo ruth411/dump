@@ -30,7 +30,7 @@ pytestmark = pytest.mark.skipif(
 )
 
 SECRET = "s" * 32
-SAM = AppleIdentity("apple-sam", "sam@privaterelay.appleid.com")
+SAM = AppleIdentity("apple-sam", "sam@privaterelay.appleid.com", email_verified=True)
 Sessions = async_sessionmaker[AsyncSession]
 
 
@@ -78,17 +78,40 @@ async def test_sign_in_joins_account_with_same_email(
         existing = User(email="SAM@example.com", display_name="Sam")
         session.add(existing)
         await session.commit()
-    pair = await sign_in(session_factory, AppleIdentity("apple-sam", "sam@example.com"))
+    pair = await sign_in(
+        session_factory,
+        AppleIdentity("apple-sam", "sam@example.com", email_verified=True),
+    )
     assert pair.user.id == existing.id
     assert pair.user.apple_sub == "apple-sam"
     assert pair.user.display_name == "Sam"
 
 
+async def test_sign_in_does_not_join_on_unverified_email(
+    session_factory: Sessions,
+) -> None:
+    """TASK-69: only an email Apple has verified may claim an existing account."""
+    async with session_factory() as session:
+        existing = User(email="sam@example.com", display_name="Sam")
+        session.add(existing)
+        await session.commit()
+    unverified = AppleIdentity("apple-x", "sam@example.com", email_verified=False)
+    pair = await sign_in(session_factory, unverified)
+    assert pair.user.id != existing.id
+    assert pair.user.email is None
+    async with session_factory() as session:
+        assert (await session.get_one(User, existing.id)).apple_sub is None
+
+
 async def test_sign_in_with_email_owned_by_other_apple_id(
     session_factory: Sessions,
 ) -> None:
-    first = await sign_in(session_factory, AppleIdentity("apple-a", "x@example.com"))
-    second = await sign_in(session_factory, AppleIdentity("apple-b", "x@example.com"))
+    first = await sign_in(
+        session_factory, AppleIdentity("apple-a", "x@example.com", email_verified=True)
+    )
+    second = await sign_in(
+        session_factory, AppleIdentity("apple-b", "x@example.com", email_verified=True)
+    )
     assert second.user.id != first.user.id
     assert second.user.email is None
 
@@ -96,9 +119,15 @@ async def test_sign_in_with_email_owned_by_other_apple_id(
 async def test_returning_sign_in_skips_email_owned_by_other_user(
     session_factory: Sessions,
 ) -> None:
-    await sign_in(session_factory, AppleIdentity("apple-a", "x@example.com"))
-    b = await sign_in(session_factory, AppleIdentity("apple-b", "b@example.com"))
-    again = await sign_in(session_factory, AppleIdentity("apple-b", "X@example.com"))
+    await sign_in(
+        session_factory, AppleIdentity("apple-a", "x@example.com", email_verified=True)
+    )
+    b = await sign_in(
+        session_factory, AppleIdentity("apple-b", "b@example.com", email_verified=True)
+    )
+    again = await sign_in(
+        session_factory, AppleIdentity("apple-b", "X@example.com", email_verified=True)
+    )
     assert again.user.id == b.user.id
     assert again.user.email == "b@example.com"
 
@@ -248,3 +277,10 @@ async def test_nonce_expires_after_ten_minutes(session_factory: Sessions) -> Non
         )
         assert not await consume_nonce(session, stale, now + NONCE_TTL)
         assert not await consume_nonce(session, fresh, now)
+
+
+def test_token_pair_repr_hides_tokens() -> None:
+    """TASK-69: a debug log of a TokenPair must not leak usable tokens."""
+    pair = TokenPair("access-secret", "refresh-secret", 900, User(display_name="S"))
+    assert "access-secret" not in repr(pair)
+    assert "refresh-secret" not in repr(pair)

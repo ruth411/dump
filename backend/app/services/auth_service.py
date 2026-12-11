@@ -2,7 +2,7 @@
 
 import hashlib
 import secrets
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
@@ -33,8 +33,8 @@ class InvalidRefreshToken(Exception):
 
 @dataclass(frozen=True)
 class TokenPair:
-    access_token: str
-    refresh_token: str
+    access_token: str = field(repr=False)
+    refresh_token: str = field(repr=False)
     expires_in: int
     user: User
 
@@ -72,7 +72,7 @@ async def _sign_in_once(
             user.email = identity.email
     else:
         owner = await _email_owner(session, identity.email) if identity.email else None
-        if owner is not None and owner.apple_sub is None:
+        if owner is not None and owner.apple_sub is None and identity.email_verified:
             # User decision: an account with the same email is joined.
             owner.apple_sub = identity.sub
             user = owner

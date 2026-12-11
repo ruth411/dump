@@ -73,6 +73,13 @@ def test_alembic_floor_supports_path_separator() -> None:
     assert "alembic>=1.16,<2" in pins
 
 
+def test_pyjwt_floor_is_the_tested_version() -> None:
+    """TASK-69: 2.15 adds the cooldown on refetching keys for unknown key IDs."""
+    backend = Path(__file__).resolve().parents[1]
+    pins = (backend / "requirements.txt").read_text().splitlines()
+    assert "PyJWT[crypto]>=2.15,<3" in pins
+
+
 def test_trip_member_unique_constraint_names_both_columns(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
