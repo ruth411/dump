@@ -42,21 +42,22 @@ async def send_request(session: AsyncSession, me: UUID, dump_id: str) -> SentReq
     target = await find_by_dump_id(session, dump_id)
     if target is None:
         raise NoSuchUser
-    if target.id == me:
+    # A plain UUID: rollback expires ORM attributes, and reading an expired
+    # one would need database IO outside an await (TASK-78).
+    other = target.id
+    if other == me:
         raise CannotAddSelf
     try:
-        return await _send_once(session, me, target.id)
+        return await _send_once(session, me, other)
     except IntegrityError:
         # They asked me at the same moment; their row is committed, so the
         # second pass finds it and accepts it.
         await session.rollback()
-        return await _send_once(session, me, target.id)
+        return await _send_once(session, me, other)
 
 
 async def _send_once(session: AsyncSession, me: UUID, other: UUID) -> SentRequest:
-    existing = await session.scalar(
-        select(Friendship).where(_pair(me, other)).with_for_update()
-    )
+    existing = await _existing(session, me, other)
     if existing is None:
         row = Friendship(requester_id=me, addressee_id=other, status=PENDING)
         session.add(row)
@@ -66,6 +67,13 @@ async def _send_once(session: AsyncSession, me: UUID, other: UUID) -> SentReques
         _accept(existing)
     await session.commit()
     return SentRequest(await _loaded(session, existing.id), created=False)
+
+
+async def _existing(session: AsyncSession, me: UUID, other: UUID) -> Friendship | None:
+    """The pair's row, locked; None if neither has asked yet."""
+    return await session.scalar(
+        select(Friendship).where(_pair(me, other)).with_for_update()
+    )
 
 
 async def list_requests(

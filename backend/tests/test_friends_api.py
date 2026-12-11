@@ -10,6 +10,8 @@ from conftest import add_users
 from conftest import auth_headers as headers
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.services import friend_service
+
 pytestmark = pytest.mark.skipif(
     not os.getenv("TEST_DATABASE_URL"),
     reason="Set TEST_DATABASE_URL for PostgreSQL tests",
@@ -234,3 +236,34 @@ async def test_friend_routes_need_sign_in_and_a_dump_id(
     response = await api.request(method, url, headers=headers(newcomer), **body)
     assert response.status_code == 403
     assert response.json()["detail"] == "Choose a Dump ID first"
+
+
+async def test_first_requests_both_ways_that_collide_make_one_friendship(
+    api: httpx.AsyncClient,
+    session_factory: Sessions,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """TASK-78: both see no row, both insert; the loser retries and accepts."""
+    sam, alex = await add_users(session_factory, "sam", "alex")
+    original = friend_service._existing
+    arrived = 0
+    both_looked = asyncio.Event()
+
+    async def existing_then_wait(*args: object) -> object:
+        nonlocal arrived
+        row = await original(*args)
+        arrived += 1
+        if arrived <= 2:  # only the first lookup of each request waits
+            if arrived == 2:
+                both_looked.set()
+            await asyncio.wait_for(both_looked.wait(), timeout=5)
+        return row
+
+    monkeypatch.setattr(friend_service, "_existing", existing_then_wait)
+    results = await asyncio.gather(ask(api, sam, "alex"), ask(api, alex, "sam"))
+    assert sorted(r.status_code for r in results) == [200, 201], [
+        r.text for r in results
+    ]
+    assert arrived == 3  # the retry looked again
+    assert await friends_of(api, sam) == ["alex"]
+    assert await pending(api, sam) == {"incoming": [], "outgoing": []}
