@@ -4,6 +4,7 @@ import SwiftUI
 /// Sign in with Apple, the only way to sign in (decision 2026-12-08).
 struct SignInView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.scenePhase) private var scenePhase
     @State private var signIn: SignInModel?
     @State private var usedNonce: String?
     @State private var isSigningIn = false
@@ -19,6 +20,9 @@ struct SignInView: View {
             if let message = model.errorMessage ?? signIn?.errorMessage {
                 Text(message).foregroundStyle(.red).multilineTextAlignment(.center)
             }
+            if signIn?.canRetry == true {
+                Button("Try again") { Task { await signIn?.prepare() } }
+            }
             SignInWithAppleButton(.signIn, onRequest: configure, onCompletion: finish)
                 .signInWithAppleButtonStyle(.black)
                 .frame(height: 50)
@@ -30,6 +34,15 @@ struct SignInView: View {
             let model = SignInModel(client: model.client)
             signIn = model
             await model.prepare()
+            // Keep a usable nonce while this screen is up: retry after a
+            // failure and replace one before it expires (TASK-79).
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(30))
+                await model.renewIfNeeded()
+            }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { Task { await signIn?.renewIfNeeded() } }
         }
     }
 
@@ -54,6 +67,9 @@ struct SignInView: View {
                 if case let .failure(error) = result,
                    (error as? ASAuthorizationError)?.code != .canceled {
                     model.errorMessage = "Sign in with Apple didn't finish. Try again."
+                } else if case .success = result, nonce == nil {
+                    // The nonce expired before the tap; never send one Dump didn't issue.
+                    model.errorMessage = "That took too long. Please try again."
                 }
                 return
             }

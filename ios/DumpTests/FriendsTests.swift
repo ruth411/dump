@@ -166,3 +166,58 @@ struct SignInModelTests {
         #expect(server.count("POST", "/api/v1/auth/nonce") == issued + 1)
     }
 }
+
+/// TASK-79: the sign-in screen recovers without being rebuilt.
+@MainActor
+@Suite("Sign-in screen recovery")
+struct SignInRecoveryTests {
+    /// Fails the first nonce request (offline), then works.
+    private func flakyServer() -> FakeServer {
+        let calls = Counter()
+        return FakeServer { _ in
+            if await calls.next() == 1 { throw URLError(.notConnectedToInternet) }
+            return (200, ["nonce": "n", "expires_in": 600])
+        }
+    }
+
+    @Test func retryAfterAFailedNonceMakesTheButtonUsable() async {
+        let model = SignInModel(client: client(flakyServer()))
+        await model.prepare()
+        #expect(!model.isReady)
+        #expect(model.canRetry)
+        #expect(model.errorMessage == "Can't reach Dump. Check your connection.")
+        await model.prepare()
+        #expect(model.isReady)
+        #expect(!model.canRetry)
+        #expect(model.errorMessage == nil)
+    }
+
+    @Test func staleNonceIsRenewedWhenChecked() async {
+        var clock = Date(timeIntervalSince1970: 0)
+        let server = FakeServer { _ in (200, ["nonce": "n", "expires_in": 600]) }
+        let model = SignInModel(client: client(server), now: { clock })
+        await model.prepare()
+        await model.renewIfNeeded()
+        #expect(server.count("POST", "/api/v1/auth/nonce") == 1)  // still fresh
+        clock.addTimeInterval(SignInModel.maxAge + 1)
+        #expect(!model.isReady)
+        await model.renewIfNeeded()
+        #expect(model.isReady)
+        #expect(server.count("POST", "/api/v1/auth/nonce") == 2)
+    }
+
+    @Test func failedNonceIsRetriedWhenChecked() async {
+        let model = SignInModel(client: client(flakyServer()))
+        await model.prepare()
+        await model.renewIfNeeded()
+        #expect(model.isReady)
+    }
+}
+
+actor Counter {
+    private var value = 0
+    func next() -> Int {
+        value += 1
+        return value
+    }
+}

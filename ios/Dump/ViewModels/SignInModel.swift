@@ -11,6 +11,7 @@ import Observation
 final class SignInModel {
     private(set) var nonce: String?
     private(set) var errorMessage: String?
+    private(set) var isLoading = false
     private var fetchedAt: Date?
     private let client: APIClient
     private let now: () -> Date
@@ -31,6 +32,8 @@ final class SignInModel {
 
     /// Fetches a fresh nonce.
     func prepare() async {
+        isLoading = true
+        defer { isLoading = false }
         errorMessage = nil
         do {
             nonce = try await client.newNonce().nonce
@@ -42,6 +45,16 @@ final class SignInModel {
             nonce = nil
             errorMessage = APIError.transport("").message
         }
+    }
+
+    /// The last fetch failed: offer "Try again".
+    var canRetry: Bool { nonce == nil && errorMessage != nil && !isLoading }
+
+    /// Fetches a new nonce if there is none or it is getting old. Called on a
+    /// timer and when the app returns to the foreground (TASK-79).
+    func renewIfNeeded() async {
+        guard !isReady, !isLoading else { return }
+        await prepare()
     }
 
     /// Hands out the nonce for one attempt; it can't be used again.
