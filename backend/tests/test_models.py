@@ -22,6 +22,7 @@ def test_source_entities_and_relationships() -> None:
         "duplicate_groups",
         "refresh_tokens",
         "sign_in_nonces",
+        "friendships",
     }
     assert FaceDetection.__table__.c.embedding.type.dim == 512
     assert Trip.members.property.mapper.class_ is TripMember
@@ -195,4 +196,21 @@ def test_sign_in_nonce_migration_sql(monkeypatch: pytest.MonkeyPatch) -> None:
     sql = output.getvalue()
     assert "CREATE TABLE sign_in_nonces" in sql
     assert "UPDATE alembic_version SET version_num='0006'" in sql
+    assert "DROP" not in sql
+
+
+def test_friendships_migration_sql(monkeypatch: pytest.MonkeyPatch) -> None:
+    """TASK-61: 0007 adds the friendships table."""
+    monkeypatch.setenv("DATABASE_URL", "postgresql+asyncpg://localhost/dump_test")
+    backend = Path(__file__).resolve().parents[1]
+    output = StringIO()
+    command.upgrade(
+        Config(str(backend / "alembic.ini"), output_buffer=output),
+        "0006:0007",
+        sql=True,
+    )
+    sql = output.getvalue()
+    assert "CREATE TABLE friendships" in sql
+    assert "uq_friendships_pair" in sql
+    assert "UPDATE alembic_version SET version_num='0007'" in sql
     assert "DROP" not in sql

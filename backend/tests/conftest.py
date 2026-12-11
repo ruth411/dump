@@ -4,10 +4,11 @@ import hashlib
 import os
 import time
 from collections.abc import AsyncIterator
-from datetime import date
+from datetime import UTC, date, datetime
 from pathlib import Path
 from uuid import UUID, uuid4
 
+import httpx
 import jwt
 import pytest
 import pytest_asyncio
@@ -23,7 +24,11 @@ from sqlalchemy.ext.asyncio import (
 from sqlalchemy.schema import CreateSchema, DropSchema
 
 from alembic import command
-from app.models import Base
+from app.config import Settings
+from app.database import get_session
+from app.main import create_app
+from app.models import Base, User
+from app.services.tokens import create_access_token
 
 
 @pytest_asyncio.fixture
@@ -141,3 +146,48 @@ async def session_factory(
         yield async_sessionmaker(engine, expire_on_commit=False)
     finally:
         await engine.dispose()
+
+
+# Signed-in HTTP tests: a real app on the test schema, with tokens we mint.
+TEST_JWT_SECRET = "s" * 32
+
+
+def auth_headers(user_id: UUID) -> dict[str, str]:
+    token = create_access_token(user_id, TEST_JWT_SECRET, datetime.now(UTC))
+    return {"Authorization": f"Bearer {token}"}
+
+
+@pytest_asyncio.fixture
+async def api(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> AsyncIterator[httpx.AsyncClient]:
+    settings = Settings(
+        _env_file=None,
+        database_url=os.environ["TEST_DATABASE_URL"],
+        redis_url="redis://localhost:6379/0",
+        jwt_secret=TEST_JWT_SECRET,
+        apple_bundle_id=TEST_BUNDLE_ID,
+    )
+    app = create_app(settings)
+
+    async def session() -> AsyncIterator[AsyncSession]:
+        async with session_factory() as value:
+            yield value
+
+    app.dependency_overrides[get_session] = session
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as value:
+            yield value
+
+
+async def add_users(
+    session_factory: async_sessionmaker[AsyncSession], *dump_ids: str | None
+) -> list[UUID]:
+    """Users named after their Dump ID (None: no Dump ID yet)."""
+    users = [User(display_name=d or "New", dump_id=d) for d in dump_ids]
+    async with session_factory() as session:
+        session.add_all(users)
+        await session.commit()
+    return [user.id for user in users]

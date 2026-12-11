@@ -104,6 +104,23 @@ is trimmed and lowercased, so it is unique ignoring case. It is chosen once;
 
 Lookup is exact match only (ignoring case): no partial search or browsing.
 
+## Friends — TASK-61
+
+Friends are added by Dump ID and must accept. All routes need sign-in and a Dump
+ID (403 `Choose a Dump ID first`). Requests and friends show public profiles only.
+
+| Endpoint | Result |
+|---|---|
+| `POST /api/v1/friends/requests` with `{"dump_id": "alex"}` | 201 new request. 200 if it already exists, you're already friends, or they had asked you (that accepts theirs). 404 unknown Dump ID; 400 yourself |
+| `GET /api/v1/friends/requests` | Pending `{incoming, outgoing}`; each has `id, status, from_user, to_user, created_at, accepted_at` |
+| `POST /api/v1/friends/requests/{id}/accept` | 200; only the person asked |
+| `POST /api/v1/friends/requests/{id}/decline` | 204; only the person asked. The request is deleted, so it can be sent again |
+| `DELETE /api/v1/friends/requests/{id}` | 204; the sender cancels their pending request |
+| `GET /api/v1/friends` | `[{user, since}]`, sorted by Dump ID |
+| `DELETE /api/v1/friends/{user_id}` | 204; either friend. Shared albums are not affected |
+
+Requests you may not act on, or that are no longer pending, return 404.
+
 ## Python development and checks
 
 Use Python 3.12+ (the system `python3` may be older):

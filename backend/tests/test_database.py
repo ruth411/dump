@@ -300,3 +300,50 @@ async def test_database_keeps_dump_ids_unique(database: AsyncConnection) -> None
     await database.execute(insert, {"id": uuid4()})
     with pytest.raises(IntegrityError):
         await database.execute(insert, {"id": uuid4()})
+
+
+async def test_friendships_one_row_per_pair_and_never_yourself(
+    database: AsyncConnection,
+) -> None:
+    """TASK-61: the database itself refuses duplicate or self friendships."""
+    a, b = uuid4(), uuid4()
+    for user_id, dump_id in [(a, "aaa"), (b, "bbb")]:
+        await database.execute(
+            text("INSERT INTO users (id, display_name, dump_id) VALUES (:id, 'X', :d)"),
+            {"id": user_id, "d": dump_id},
+        )
+    insert = text(
+        "INSERT INTO friendships (id, requester_id, addressee_id, status) "
+        "VALUES (:id, :from, :to, 'pending')"
+    )
+    await database.execute(insert, {"id": uuid4(), "from": a, "to": b})
+    for pair in [(b, a), (a, b), (a, a)]:
+        with pytest.raises(IntegrityError):
+            async with database.begin_nested():
+                await database.execute(
+                    insert, {"id": uuid4(), "from": pair[0], "to": pair[1]}
+                )
+
+
+@pytest.mark.parametrize(
+    ("status", "accepted"),
+    [("accepted", False), ("pending", True), ("blocked", False)],
+)
+async def test_friendship_status_matches_accepted_time(
+    database: AsyncConnection, status: str, accepted: bool
+) -> None:
+    a, b = uuid4(), uuid4()
+    for user_id, dump_id in [(a, "aaa"), (b, "bbb")]:
+        await database.execute(
+            text("INSERT INTO users (id, display_name, dump_id) VALUES (:id, 'X', :d)"),
+            {"id": user_id, "d": dump_id},
+        )
+    with pytest.raises(IntegrityError):
+        await database.execute(
+            text(
+                "INSERT INTO friendships "
+                "(id, requester_id, addressee_id, status, accepted_at) "
+                "VALUES (:id, :a, :b, :status, CASE WHEN :accepted THEN now() END)"
+            ),
+            {"id": uuid4(), "a": a, "b": b, "status": status, "accepted": accepted},
+        )

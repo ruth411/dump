@@ -42,6 +42,12 @@ async def test_health_and_openapi_without_database_connection() -> None:
                 "/api/v1/me",
                 "/api/v1/me/dump-id",
                 "/api/v1/users/by-dump-id/{dump_id}",
+                "/api/v1/friends",
+                "/api/v1/friends/{user_id}",
+                "/api/v1/friends/requests",
+                "/api/v1/friends/requests/{request_id}",
+                "/api/v1/friends/requests/{request_id}/accept",
+                "/api/v1/friends/requests/{request_id}/decline",
             }
 
 

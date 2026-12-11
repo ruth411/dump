@@ -71,6 +71,41 @@ class User(Base):
         return [cluster.id for cluster in self.claimed_clusters]
 
 
+class Friendship(Base):
+    """A friend request, then a friendship once accepted (TASK-61).
+
+    One row per pair of people, whoever asked first. Declining or cancelling
+    deletes the row, so the request can be sent again later.
+    """
+
+    __tablename__ = "friendships"
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    requester_id: Mapped[UUID] = mapped_column(ForeignKey("users.id"), index=True)
+    addressee_id: Mapped[UUID] = mapped_column(ForeignKey("users.id"), index=True)
+    status: Mapped[str] = mapped_column(String(16))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    requester: Mapped[User] = relationship(foreign_keys=[requester_id], lazy="raise")
+    addressee: Mapped[User] = relationship(foreign_keys=[addressee_id], lazy="raise")
+
+    __table_args__ = (
+        CheckConstraint("requester_id <> addressee_id", name="not_self"),
+        CheckConstraint("status IN ('pending', 'accepted')", name="status"),
+        CheckConstraint(
+            "(status = 'accepted') = (accepted_at IS NOT NULL)", name="accepted_at"
+        ),
+        Index(
+            "uq_friendships_pair",
+            func.least(requester_id, addressee_id),
+            func.greatest(requester_id, addressee_id),
+            unique=True,
+        ),
+    )
+
+
 class SignInNonce(Base):
     """A server-issued Sign in with Apple nonce; single use (TASK-71)."""
 
