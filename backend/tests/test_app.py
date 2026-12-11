@@ -3,9 +3,12 @@ from pathlib import Path
 import httpx
 import pytest
 import yaml
+from fastapi import Depends
 from pydantic import ValidationError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings
+from app.database import get_session
 from app.main import create_app
 
 
@@ -101,3 +104,17 @@ def test_compose_passes_every_setting_to_app_containers() -> None:
     required = {name.upper() for name in Settings.model_fields}
     for service in ("api", "worker", "beat"):
         assert required <= set(compose["services"][service]["environment"]), service
+
+
+async def test_session_without_startup_explains_what_to_do() -> None:
+    """TASK-67: a clear error, not AttributeError, if lifespan never ran."""
+    app = create_app(settings())
+
+    @app.get("/needs-db")
+    async def needs_db(session: AsyncSession = Depends(get_session)) -> dict:  # noqa: B008
+        return {}
+
+    transport = httpx.ASGITransport(app=app, raise_app_exceptions=True)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        with pytest.raises(RuntimeError, match="lifespan"):
+            await client.get("/needs-db")
