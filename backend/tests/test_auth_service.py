@@ -12,6 +12,7 @@ from app.models import RefreshToken, User
 from app.services.apple import AppleIdentity
 from app.services.auth_service import (
     DEFAULT_DISPLAY_NAME,
+    REUSE_GRACE,
     InvalidRefreshToken,
     TokenPair,
     logout,
@@ -114,9 +115,10 @@ async def test_reused_refresh_token_revokes_family(session_factory: Sessions) ->
     a = await sign_in(session_factory)
     async with session_factory() as session:
         b = await refresh(session, a.refresh_token, SECRET)
+    after_grace = datetime.now(UTC) + REUSE_GRACE + timedelta(seconds=1)
     async with session_factory() as session:
         with pytest.raises(InvalidRefreshToken):
-            await refresh(session, a.refresh_token, SECRET)
+            await refresh(session, a.refresh_token, SECRET, now=after_grace)
     async with session_factory() as session:
         with pytest.raises(InvalidRefreshToken):
             await refresh(session, b.refresh_token, SECRET)
@@ -134,6 +136,38 @@ async def test_other_sign_ins_survive_family_revocation(
             await refresh(session, phone.refresh_token, SECRET)
     async with session_factory() as session:
         assert await refresh(session, tablet.refresh_token, SECRET)
+
+
+async def test_retry_within_grace_keeps_the_sign_in(session_factory: Sessions) -> None:
+    """TASK-72: a lost reply makes the app retry the old token; don't sign out."""
+    a = await sign_in(session_factory)
+    async with session_factory() as session:
+        b = await refresh(session, a.refresh_token, SECRET)
+    retry_at = datetime.now(UTC) + REUSE_GRACE - timedelta(seconds=5)
+    async with session_factory() as session:
+        with pytest.raises(InvalidRefreshToken):
+            await refresh(session, a.refresh_token, SECRET, now=retry_at)
+    async with session_factory() as session:
+        assert await refresh(session, b.refresh_token, SECRET, now=retry_at)
+
+
+async def test_grace_is_sixty_seconds() -> None:
+    assert timedelta(seconds=60) == REUSE_GRACE
+
+
+async def test_logged_out_token_gets_no_grace(session_factory: Sessions) -> None:
+    """TASK-72: only rotation earns the grace; logout is not a lost reply."""
+    a = await sign_in(session_factory)
+    async with session_factory() as session:
+        b = await refresh(session, a.refresh_token, SECRET)
+        await logout(session, b.refresh_token)
+    async with session_factory() as session:
+        row = await session.scalar(
+            select(RefreshToken).where(
+                RefreshToken.token_hash == hash_refresh_token(b.refresh_token)
+            )
+        )
+    assert row is not None and row.revoked_at is not None and row.rotated_at is None
 
 
 async def test_expired_refresh_token_rejected(session_factory: Sessions) -> None:
@@ -183,7 +217,11 @@ async def test_concurrent_refresh_only_one_wins(session_factory: Sessions) -> No
         await asyncio.sleep(0.3)
         await holder.rollback()
     results = await racers
-    assert sum(isinstance(r, TokenPair) for r in results) == 1
+    winners = [r for r in results if isinstance(r, TokenPair)]
+    assert len(winners) == 1
+    # TASK-72: the loser is a retry within the grace, so the winner's token works.
+    async with session_factory() as session:
+        assert await refresh(session, winners[0].refresh_token, SECRET)
 
 
 async def test_simultaneous_first_sign_ins_share_one_account(

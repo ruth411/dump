@@ -153,3 +153,22 @@ def test_dump_id_migration_sql(monkeypatch: pytest.MonkeyPatch) -> None:
     assert "ck_users_dump_id_format" in sql
     assert "UPDATE alembic_version SET version_num='0004'" in sql
     assert "DROP" not in sql
+
+
+def test_refresh_grace_migration_sql(monkeypatch: pytest.MonkeyPatch) -> None:
+    """TASK-72: 0005 records when a refresh token was rotated."""
+    monkeypatch.setenv("DATABASE_URL", "postgresql+asyncpg://localhost/dump_test")
+    backend = Path(__file__).resolve().parents[1]
+    output = StringIO()
+    command.upgrade(
+        Config(str(backend / "alembic.ini"), output_buffer=output),
+        "0004:0005",
+        sql=True,
+    )
+    sql = output.getvalue()
+    assert (
+        "ALTER TABLE refresh_tokens ADD COLUMN rotated_at TIMESTAMP WITH TIME ZONE"
+        in sql
+    )
+    assert "UPDATE alembic_version SET version_num='0005'" in sql
+    assert "DROP" not in sql

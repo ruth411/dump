@@ -1,7 +1,7 @@
 """Sign in with Apple, refresh-token rotation and logout."""
 
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
 from sqlalchemy import func, select, update
@@ -19,6 +19,9 @@ from app.services.tokens import (
 )
 
 DEFAULT_DISPLAY_NAME = "Dump user"
+# TASK-72: a token rotated this recently and presented again is a retry after a
+# lost reply, not theft: refuse it but keep the sign-in.
+REUSE_GRACE = timedelta(seconds=60)
 
 
 class InvalidRefreshToken(Exception):
@@ -101,7 +104,11 @@ async def refresh(
         await session.rollback()
         raise InvalidRefreshToken
     if token.revoked_at is not None:
-        # Presented again after rotation or logout: assume it was stolen.
+        if token.rotated_at is not None and now - token.rotated_at <= REUSE_GRACE:
+            # A retry after a lost reply: the newer token stays valid.
+            await session.rollback()
+            raise InvalidRefreshToken
+        # Presented again after the grace, logout or revocation: assume theft.
         await session.execute(
             update(RefreshToken)
             .where(
@@ -113,6 +120,7 @@ async def refresh(
         await session.commit()
         raise InvalidRefreshToken
     token.revoked_at = now
+    token.rotated_at = now
     user = await session.get_one(User, token.user_id)
     pair = await _issue_pair(session, user, token.family_id, secret, now)
     await session.commit()
