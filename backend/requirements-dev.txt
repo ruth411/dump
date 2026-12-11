@@ -3,3 +3,4 @@ pytest>=8,<10
 pytest-asyncio>=0.24,<2
 httpx>=0.27,<1
 ruff>=0.8,<1
+moto[s3]>=5,<6

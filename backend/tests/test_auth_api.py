@@ -42,6 +42,9 @@ async def client(
         redis_url="redis://localhost:6379/0",
         jwt_secret=SECRET,
         apple_bundle_id=TEST_BUNDLE_ID,
+        s3_bucket="dump-test",
+        s3_access_key="test-access",
+        s3_secret_key="test-secret",
     )
     verifier = AppleTokenVerifier(TEST_BUNDLE_ID, lambda _: apple_key.public_key())
     app = create_app(settings, verifier)

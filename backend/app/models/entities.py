@@ -192,9 +192,13 @@ class Photo(Base):
     trip_id: Mapped[UUID] = mapped_column(ForeignKey("trips.id"), index=True)
     uploaded_by: Mapped[UUID] = mapped_column(ForeignKey("users.id"), index=True)
     s3_key: Mapped[str]
-    thumbnail_s3_key: Mapped[str]
-    phash: Mapped[str] = mapped_column(String(16))
-    dhash: Mapped[str] = mapped_column(String(16))
+    # Filled in by the processing job (TASK-8); empty while processing.
+    thumbnail_s3_key: Mapped[str | None]
+    phash: Mapped[str | None] = mapped_column(String(16))
+    dhash: Mapped[str | None] = mapped_column(String(16))
+    status: Mapped[str] = mapped_column(String(16), server_default=text("'processing'"))
+    # Same bytes from the same person to the same album are one photo (TASK-6).
+    content_sha256: Mapped[str | None] = mapped_column(String(64))
     duplicate_group_id: Mapped[UUID | None] = mapped_column(
         ForeignKey("duplicate_groups.id"), index=True
     )
@@ -217,6 +221,14 @@ class Photo(Base):
         CheckConstraint("file_size_bytes > 0", name="file_size"),
         CheckConstraint("latitude BETWEEN -90 AND 90", name="latitude"),
         CheckConstraint("longitude BETWEEN -180 AND 180", name="longitude"),
+        CheckConstraint("status IN ('processing', 'ready', 'failed')", name="status"),
+        CheckConstraint(
+            "status <> 'ready' OR "
+            "(phash IS NOT NULL AND dhash IS NOT NULL "
+            "AND thumbnail_s3_key IS NOT NULL)",
+            name="ready_is_processed",
+        ),
+        UniqueConstraint("trip_id", "uploaded_by", "content_sha256"),
     )
 
 

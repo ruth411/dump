@@ -38,6 +38,8 @@ services:
     environment:
       MINIO_ROOT_USER: ${MINIO_ROOT_USER:?Set MINIO_ROOT_USER in .env}
       MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?Set MINIO_ROOT_PASSWORD in .env}
+      # MinIO's built-in key, so uploads can be encrypted at rest (TASK-42).
+      MINIO_KMS_SECRET_KEY: ${MINIO_KMS_SECRET_KEY:?Set MINIO_KMS_SECRET_KEY in .env}
     ports:
       - "127.0.0.1:9000:9000"
       - "127.0.0.1:9001:9001"
@@ -51,6 +53,12 @@ services:
       REDIS_URL: ${REDIS_URL:?Set REDIS_URL in .env}
       JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env}
       APPLE_BUNDLE_ID: ${APPLE_BUNDLE_ID:?Set APPLE_BUNDLE_ID in .env}
+      # Leave S3_ENDPOINT_URL unset for AWS; locally it points at MinIO.
+      S3_ENDPOINT_URL: ${S3_ENDPOINT_URL:-}
+      S3_REGION: ${S3_REGION:-us-east-1}
+      S3_BUCKET: ${S3_BUCKET:?Set S3_BUCKET in .env}
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:?Set S3_ACCESS_KEY in .env}
+      S3_SECRET_KEY: ${S3_SECRET_KEY:?Set S3_SECRET_KEY in .env}
     ports:
       - "127.0.0.1:8000:8000"
     depends_on: &app_dependencies

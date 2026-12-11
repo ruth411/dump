@@ -1,6 +1,7 @@
 """Shared PostgreSQL fixtures: each test gets an isolated, migrated schema."""
 
 import hashlib
+import io
 import os
 import time
 from collections.abc import AsyncIterator
@@ -26,6 +27,7 @@ from sqlalchemy.schema import CreateSchema, DropSchema
 from alembic import command
 from app.config import Settings
 from app.database import get_session
+from app.dependencies import get_photo_jobs, get_storage
 from app.main import create_app
 from app.models import User
 from app.services.tokens import create_access_token
@@ -167,6 +169,8 @@ def auth_headers(user_id: UUID) -> dict[str, str]:
 @pytest_asyncio.fixture
 async def api(
     session_factory: async_sessionmaker[AsyncSession],
+    storage: "MemoryStorage",
+    jobs: "RecordedJobs",
 ) -> AsyncIterator[httpx.AsyncClient]:
     settings = Settings(
         _env_file=None,
@@ -174,6 +178,9 @@ async def api(
         redis_url="redis://localhost:6379/0",
         jwt_secret=TEST_JWT_SECRET,
         apple_bundle_id=TEST_BUNDLE_ID,
+        s3_bucket="dump-test",
+        s3_access_key="test-access",
+        s3_secret_key="test-secret",
     )
     app = create_app(settings)
 
@@ -182,6 +189,8 @@ async def api(
             yield value
 
     app.dependency_overrides[get_session] = session
+    app.dependency_overrides[get_storage] = lambda: storage
+    app.dependency_overrides[get_photo_jobs] = lambda: jobs
     async with app.router.lifespan_context(app):
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url="http://test"
@@ -198,3 +207,69 @@ async def add_users(
         session.add_all(users)
         await session.commit()
     return [user.id for user in users]
+
+
+# Photo storage and background jobs: in-memory stand-ins for S3 and Celery.
+class MemoryStorage:
+    """Implements PhotoStorage in memory."""
+
+    def __init__(self) -> None:
+        self.objects: dict[str, tuple[bytes, str]] = {}
+
+    def put(self, key: str, data: bytes, content_type: str) -> None:
+        self.objects[key] = (data, content_type)
+
+    def get(self, key: str) -> bytes:
+        return self.objects[key][0]
+
+    def delete(self, keys: list[str]) -> None:
+        for key in keys:
+            self.objects.pop(key, None)
+
+
+class RecordedJobs:
+    """Implements PhotoJobs by remembering what would have been queued."""
+
+    def __init__(self) -> None:
+        self.processed: list[UUID] = []
+        self.deleted: list[list[str]] = []
+
+    def process(self, photo_id: UUID) -> None:
+        self.processed.append(photo_id)
+
+    def delete_files(self, keys: list[str]) -> None:
+        self.deleted.append(keys)
+
+
+@pytest.fixture
+def storage() -> MemoryStorage:
+    return MemoryStorage()
+
+
+@pytest.fixture
+def jobs() -> RecordedJobs:
+    return RecordedJobs()
+
+
+def image_bytes(
+    size: tuple[int, int] = (40, 20),
+    fmt: str = "JPEG",
+    color: str | tuple[int, int, int] = "red",
+    exif: dict[int, object] | None = None,
+    gps: dict[int, object] | None = None,
+) -> bytes:
+    """A small real image; exif tags go in the Exif IFD unless < 0x8000."""
+    from PIL import Image
+
+    image = Image.new("RGB", size, color)
+    data = Image.Exif()
+    for tag, value in (exif or {}).items():
+        if tag < 0x8000:
+            data[tag] = value
+        else:
+            data.get_ifd(0x8769)[tag] = value
+    if gps:
+        data.get_ifd(0x8825).update(gps)
+    out = io.BytesIO()
+    image.save(out, format=fmt, exif=data.tobytes())
+    return out.getvalue()

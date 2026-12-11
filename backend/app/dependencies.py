@@ -8,6 +8,8 @@ from app.config import Settings
 from app.database import get_session
 from app.models import User
 from app.services.apple import AppleTokenVerifier
+from app.services.photo_jobs import PhotoJobs
+from app.services.storage import PhotoStorage
 from app.services.tokens import InvalidAccessToken, decode_access_token
 
 _bearer = HTTPBearer(auto_error=False)
@@ -19,6 +21,14 @@ def get_settings(request: Request) -> Settings:
 
 def get_apple_verifier(request: Request) -> AppleTokenVerifier:
     return request.app.state.apple_verifier
+
+
+def get_storage(request: Request) -> PhotoStorage:
+    return request.app.state.storage
+
+
+def get_photo_jobs(request: Request) -> PhotoJobs:
+    return request.app.state.photo_jobs
 
 
 def unauthorized() -> HTTPException:

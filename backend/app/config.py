@@ -37,7 +37,28 @@ class BrokerSettings(BaseSettings):
     redis_url: RedisDsn = Field(repr=False)
 
 
-class Settings(DatabaseSettings, BrokerSettings):
+class StorageSettings(BaseSettings):
+    """Photo storage: S3, or MinIO locally (TASK-6). Jobs read only this."""
+
+    model_config = SettingsConfigDict(
+        env_file=ENV_FILE, extra="ignore", hide_input_in_errors=True
+    )
+
+    # Unset for AWS; MinIO's address locally (http://minio:9000 in compose).
+    s3_endpoint_url: str | None = None
+    s3_region: str = "us-east-1"
+    s3_bucket: str = Field(min_length=1)
+    s3_access_key: SecretStr = Field(min_length=1)
+    s3_secret_key: SecretStr = Field(min_length=1)
+
+    @field_validator("s3_endpoint_url")
+    @classmethod
+    def empty_means_aws(cls, value: str | None) -> str | None:
+        """Compose passes an unset variable as ""; that means no endpoint."""
+        return value or None
+
+
+class Settings(DatabaseSettings, BrokerSettings, StorageSettings):
     """Require explicit database and broker addresses; never default credentials."""
 
     # Signs access tokens; generate with secrets.token_urlsafe(48).

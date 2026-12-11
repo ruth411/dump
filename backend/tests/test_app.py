@@ -7,7 +7,7 @@ from fastapi import Depends
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.config import Settings
+from app.config import Settings, StorageSettings
 from app.database import get_session
 from app.main import create_app
 
@@ -19,6 +19,9 @@ def settings() -> Settings:
         redis_url="redis://localhost:6379/0",
         jwt_secret="x" * 32,
         apple_bundle_id="com.example.dump",
+        s3_bucket="dump-test",
+        s3_access_key="test-access",
+        s3_secret_key="test-secret",
     )
 
 
@@ -52,6 +55,7 @@ async def test_health_and_openapi_without_database_connection() -> None:
                 "/api/v1/friends/requests/{request_id}",
                 "/api/v1/friends/requests/{request_id}/accept",
                 "/api/v1/friends/requests/{request_id}/decline",
+                "/api/v1/trips/{trip_id}/photos",
             }
 
 
@@ -85,6 +89,9 @@ def test_auth_settings_required_and_secret_hidden(
     monkeypatch.setenv("REDIS_URL", "redis://localhost:6379/0")
     monkeypatch.delenv("JWT_SECRET", raising=False)
     monkeypatch.delenv("APPLE_BUNDLE_ID", raising=False)
+    monkeypatch.setenv("S3_BUCKET", "dump-test")
+    monkeypatch.setenv("S3_ACCESS_KEY", "test-access")
+    monkeypatch.setenv("S3_SECRET_KEY", "test-secret")
     with pytest.raises(ValidationError):
         Settings(_env_file=None)
     with pytest.raises(ValidationError):
@@ -94,6 +101,27 @@ def test_auth_settings_required_and_secret_hidden(
     )
     assert "s" * 32 not in repr(ok)
     assert ok.jwt_secret.get_secret_value() == "s" * 32
+
+
+def test_storage_settings_required_and_secrets_hidden(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """TASK-6: no default bucket or keys; an empty endpoint means AWS itself."""
+    for name in ("S3_BUCKET", "S3_ACCESS_KEY", "S3_SECRET_KEY", "S3_ENDPOINT_URL"):
+        monkeypatch.delenv(name, raising=False)
+    with pytest.raises(ValidationError):
+        StorageSettings(_env_file=None)
+    ok = StorageSettings(
+        _env_file=None,
+        s3_endpoint_url="",
+        s3_bucket="dump",
+        s3_access_key="access-value",
+        s3_secret_key="secret-value",
+    )
+    assert ok.s3_endpoint_url is None
+    assert ok.s3_region == "us-east-1"
+    assert "secret-value" not in repr(ok)
+    assert "access-value" not in repr(ok)
 
 
 def test_compose_passes_every_setting_to_app_containers() -> None:

@@ -9,8 +9,10 @@ from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.config import Settings
-from app.routers import auth, friends, trips, users
+from app.routers import auth, friends, photos, trips, users
 from app.services.apple import AppleTokenVerifier
+from app.services.photo_jobs import CeleryPhotoJobs
+from app.services.storage import S3Storage
 
 
 class HealthResponse(BaseModel):
@@ -34,6 +36,8 @@ def create_app(
         app.state.apple_verifier = apple_verifier or AppleTokenVerifier(
             config.apple_bundle_id
         )
+        app.state.storage = S3Storage.from_settings(config)
+        app.state.photo_jobs = CeleryPhotoJobs()
         try:
             yield
         finally:
@@ -49,6 +53,7 @@ def create_app(
     app.include_router(trips.router)
     app.include_router(users.router)
     app.include_router(friends.router)
+    app.include_router(photos.router)
     return app
 
 

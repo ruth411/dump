@@ -41,14 +41,18 @@ cp .env.example .env
 docker compose up -d postgres redis minio
 docker compose build
 docker compose run --rm api alembic upgrade head
+docker compose run --rm api python -m app.services.storage   # creates the photo bucket
 docker compose up -d api worker beat
 ```
 
 The database hostname in `.env` is `postgres` and Redis is `redis`, matching the
 Compose service names. URL-encode special characters in DSN credentials.
 All published ports bind to localhost. API: <http://localhost:8000/docs>.
-MinIO console: <http://localhost:9001>. Bucket creation and application storage
-credentials are part of the upload task; the API does not use MinIO yet.
+MinIO console: <http://localhost:9001>. Locally, photos are stored in MinIO with
+its root account (`S3_ACCESS_KEY`/`S3_SECRET_KEY` in `.env`); for AWS, leave
+`S3_ENDPOINT_URL` out and use an IAM key limited to the bucket. Every file is
+written with server-side encryption (AES-256); MinIO needs `MINIO_KMS_SECRET_KEY`
+for that.
 
 `GET /health` reports process liveness, not database, storage or worker readiness.
 Startup creates no tables; apply Alembic migrations explicitly before using data.
@@ -63,6 +67,21 @@ because the former Docker Hub image is unavailable. The first build downloads Go
 dependencies and takes longer. The upstream [source build instructions](https://github.com/minio/minio#source-only-distribution)
 describe this distribution. Other base image tags track their release families;
 pin verified image digests before deployment.
+
+## Photo uploads
+
+`POST /api/v1/trips/{trip_id}/photos` takes a multipart form with up to 10 files
+in the field `files`, each a JPEG, PNG or HEIC of up to 50 MB. Album members only
+(others get 404). The reply has one result per file, in order:
+
+| `outcome` | Meaning |
+| --- | --- |
+| `accepted` | A new photo; `photo.status` is `processing` until the worker is done. |
+| `already_uploaded` | You sent these exact bytes to this album before; `photo` is that one. Retrying an upload is safe. |
+| `rejected` | Not stored; `error` says why. Other files in the batch are still kept. |
+
+Originals are stored at `trips/{trip_id}/photos/{photo_id}/original`.
+If storage is down, the request fails with 503 and adds no photos.
 
 ## Auth settings
 
