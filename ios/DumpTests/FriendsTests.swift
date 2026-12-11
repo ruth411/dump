@@ -221,3 +221,73 @@ actor Counter {
         return value
     }
 }
+
+/// TASK-80: a failed action stays explained after the list reloads.
+@MainActor
+@Suite("Friend action errors")
+struct FriendActionErrorTests {
+    enum Action: CaseIterable { case accept, decline, cancel, unfriend }
+
+    @Test(arguments: Action.allCases, [true, false])
+    func failedActionKeepsItsError(_ action: Action, offline: Bool) async throws {
+        let alex = userJSON(alexID, "alex")
+        let sam = userJSON(samID, "sam")
+        let pending = requestJSON(from: alex, to: sam)
+        let server = FakeServer { request in
+            switch (request.httpMethod, request.url?.path()) {
+            case ("GET", "/api/v1/friends/requests"):
+                return (200, ["incoming": [pending], "outgoing": [pending]])
+            case ("GET", "/api/v1/friends"):
+                return (200, [["user": alex, "since": "2026-12-10T12:00:00+00:00"]])
+            default:  // the action itself fails
+                if offline { throw URLError(.notConnectedToInternet) }
+                return (500, nil)
+            }
+        }
+        let session = Session(client: client(server), store: FakeTokenStore())
+        await session.begin(with: try decodeTokens(access: "a", refresh: "r"))
+        let model = FriendsModel(session: session)
+        await model.load()
+        let request = try #require(model.incoming.first)
+        let friend = try #require(model.friends.first)
+        switch action {
+        case .accept: await model.accept(request)
+        case .decline: await model.decline(request)
+        case .cancel: await model.cancel(request)
+        case .unfriend: await model.unfriend(friend)
+        }
+        let expected = offline
+            ? "Can't reach Dump. Check your connection."
+            : "Something went wrong (500). Try again."
+        #expect(model.errorMessage == expected)
+        // The list was still reconciled, and the request is there to retry.
+        #expect(server.count("GET", "/api/v1/friends") == 2)
+        #expect(model.incoming.map(\.id) == [request.id])
+    }
+
+    @Test func successfulActionClearsAnOldError() async throws {
+        let alex = userJSON(alexID, "alex")
+        let sam = userJSON(samID, "sam")
+        let pending = requestJSON(from: alex, to: sam)
+        let failNext = Counter()
+        let server = FakeServer { request in
+            switch (request.httpMethod, request.url?.path()) {
+            case ("GET", "/api/v1/friends/requests"):
+                return (200, ["incoming": [pending], "outgoing": []])
+            case ("GET", "/api/v1/friends"):
+                return (200, [])
+            default:
+                return await failNext.next() == 1 ? (500, nil) : (204, nil)
+            }
+        }
+        let session = Session(client: client(server), store: FakeTokenStore())
+        await session.begin(with: try decodeTokens(access: "a", refresh: "r"))
+        let model = FriendsModel(session: session)
+        await model.load()
+        let request = try #require(model.incoming.first)
+        await model.decline(request)
+        #expect(model.errorMessage != nil)
+        await model.decline(request)
+        #expect(model.errorMessage == nil)
+    }
+}

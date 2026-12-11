@@ -31,34 +31,44 @@ final class FriendsModel {
     }
 
     func accept(_ request: FriendRequest) async {
-        await run { _ = try await self.session.accept(request) }
-        await load()
+        await act { _ = try await self.session.accept(request) }
     }
 
     func decline(_ request: FriendRequest) async {
-        await run { try await self.session.decline(request) }
-        await load()
+        await act { try await self.session.decline(request) }
     }
 
     func cancel(_ request: FriendRequest) async {
-        await run { try await self.session.cancel(request) }
-        await load()
+        await act { try await self.session.cancel(request) }
     }
 
     /// Albums you share stay shared (TASK-61).
     func unfriend(_ friend: Friend) async {
-        await run { try await self.session.unfriend(friend.user) }
+        await act { try await self.session.unfriend(friend.user) }
+    }
+
+    /// Does an action, then reloads so the list matches the server either way.
+    /// A failed action's message outlasts the reload (TASK-80): it says why
+    /// the request is still there, and the reload's own outcome doesn't.
+    private func act(_ action: () async throws -> Void) async {
+        let failure = await message { try await action() }
         await load()
+        if let failure { errorMessage = failure }
     }
 
     private func run(_ work: () async throws -> Void) async {
+        errorMessage = await message(work)
+    }
+
+    /// nil when the work succeeds, else the sentence to show.
+    private func message(_ work: () async throws -> Void) async -> String? {
         do {
-            errorMessage = nil
             try await work()
+            return nil
         } catch let error as APIError {
-            errorMessage = error.message
+            return error.message
         } catch {
-            errorMessage = APIError.transport("").message
+            return APIError.transport("").message
         }
     }
 }
