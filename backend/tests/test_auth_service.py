@@ -135,15 +135,31 @@ async def test_returning_sign_in_skips_email_owned_by_other_user(
     assert again.user.email == "b@example.com"
 
 
+async def test_returning_sign_in_ignores_unverified_new_email(
+    session_factory: Sessions,
+) -> None:
+    """Review fix: only a verified email replaces the saved one."""
+    first = await sign_in(
+        session_factory, AppleIdentity("apple-b", "b@example.com", email_verified=True)
+    )
+    again = await sign_in(
+        session_factory,
+        AppleIdentity("apple-b", "new@example.com", email_verified=False),
+    )
+    assert again.user.id == first.user.id
+    assert again.user.email == "b@example.com"
+
+
 async def test_refresh_rotates(session_factory: Sessions) -> None:
     pair = await sign_in(session_factory)
     async with session_factory() as session:
         rotated = await refresh(session, pair.refresh_token, SECRET)
     assert rotated.refresh_token != pair.refresh_token
     assert rotated.user.id == pair.user.id
+    after_grace = datetime.now(UTC) + REUSE_GRACE + timedelta(seconds=1)
     async with session_factory() as session:
         with pytest.raises(InvalidRefreshToken):
-            await refresh(session, pair.refresh_token, SECRET)
+            await refresh(session, pair.refresh_token, SECRET, now=after_grace)
 
 
 async def test_reused_refresh_token_revokes_family(session_factory: Sessions) -> None:
@@ -166,9 +182,10 @@ async def test_other_sign_ins_survive_family_revocation(
     tablet = await sign_in(session_factory)
     async with session_factory() as session:
         await refresh(session, phone.refresh_token, SECRET)
+    after_grace = datetime.now(UTC) + REUSE_GRACE + timedelta(seconds=1)
     async with session_factory() as session:
         with pytest.raises(InvalidRefreshToken):
-            await refresh(session, phone.refresh_token, SECRET)
+            await refresh(session, phone.refresh_token, SECRET, now=after_grace)
     async with session_factory() as session:
         assert await refresh(session, tablet.refresh_token, SECRET)
 
@@ -180,10 +197,28 @@ async def test_retry_within_grace_keeps_the_sign_in(session_factory: Sessions) -
         b = await refresh(session, a.refresh_token, SECRET)
     retry_at = datetime.now(UTC) + REUSE_GRACE - timedelta(seconds=5)
     async with session_factory() as session:
-        with pytest.raises(InvalidRefreshToken):
-            await refresh(session, a.refresh_token, SECRET, now=retry_at)
+        # Review fix: the reply with b was lost, so the retry must hand b over.
+        retried = await refresh(session, a.refresh_token, SECRET, now=retry_at)
+    assert retried.refresh_token == b.refresh_token
+    assert retried.user.id == a.user.id
     async with session_factory() as session:
-        assert await refresh(session, b.refresh_token, SECRET, now=retry_at)
+        assert await refresh(session, retried.refresh_token, SECRET, now=retry_at)
+
+
+async def test_retry_after_successor_was_used_is_refused(
+    session_factory: Sessions,
+) -> None:
+    """If b was already swapped too, a's retry gets nothing (but no sign-out)."""
+    a = await sign_in(session_factory)
+    async with session_factory() as session:
+        b = await refresh(session, a.refresh_token, SECRET)
+    async with session_factory() as session:
+        c = await refresh(session, b.refresh_token, SECRET)
+    async with session_factory() as session:
+        with pytest.raises(InvalidRefreshToken):
+            await refresh(session, a.refresh_token, SECRET)
+    async with session_factory() as session:
+        assert await refresh(session, c.refresh_token, SECRET)
 
 
 async def test_grace_is_sixty_seconds() -> None:
@@ -230,6 +265,50 @@ async def test_logout_revokes_and_is_idempotent(session_factory: Sessions) -> No
             await refresh(session, pair.refresh_token, SECRET)
 
 
+async def test_logout_ends_the_whole_sign_in(session_factory: Sessions) -> None:
+    """Review fix: signing out with an older token also ends its successors."""
+    a = await sign_in(session_factory)
+    async with session_factory() as session:
+        b = await refresh(session, a.refresh_token, SECRET)
+        await logout(session, a.refresh_token)
+    async with session_factory() as session:
+        with pytest.raises(InvalidRefreshToken):
+            await refresh(session, b.refresh_token, SECRET)
+
+
+async def test_logout_racing_a_refresh_leaves_nothing_live(
+    session_factory: Sessions,
+) -> None:
+    """Review fix: a token issued by a refresh that won the lock is ended too."""
+    pair = await sign_in(session_factory)
+    token_hash = hash_refresh_token(pair.refresh_token)
+
+    async def refresh_it() -> TokenPair:
+        async with session_factory() as session:
+            return await refresh(session, pair.refresh_token, SECRET)
+
+    async def log_out() -> None:
+        async with session_factory() as session:
+            await logout(session, pair.refresh_token)
+
+    async with session_factory() as holder:
+        await holder.execute(
+            select(RefreshToken)
+            .where(RefreshToken.token_hash == token_hash)
+            .with_for_update()
+        )
+        refreshed = asyncio.ensure_future(refresh_it())
+        await asyncio.sleep(0.2)
+        logged_out = asyncio.ensure_future(log_out())
+        await asyncio.sleep(0.2)
+        await holder.rollback()
+    new_pair = await refreshed
+    await logged_out
+    async with session_factory() as session:
+        with pytest.raises(InvalidRefreshToken):
+            await refresh(session, new_pair.refresh_token, SECRET)
+
+
 async def test_concurrent_refresh_only_one_wins(session_factory: Sessions) -> None:
     pair = await sign_in(session_factory)
     token_hash = hash_refresh_token(pair.refresh_token)
@@ -252,11 +331,11 @@ async def test_concurrent_refresh_only_one_wins(session_factory: Sessions) -> No
         await asyncio.sleep(0.3)
         await holder.rollback()
     results = await racers
-    winners = [r for r in results if isinstance(r, TokenPair)]
-    assert len(winners) == 1
-    # TASK-72: the loser is a retry within the grace, so the winner's token works.
+    # TASK-72: the second is a retry within the grace and gets the same new token.
+    assert all(isinstance(r, TokenPair) for r in results), results
+    assert results[0].refresh_token == results[1].refresh_token
     async with session_factory() as session:
-        assert await refresh(session, winners[0].refresh_token, SECRET)
+        assert await refresh(session, results[0].refresh_token, SECRET)
 
 
 async def test_simultaneous_first_sign_ins_share_one_account(

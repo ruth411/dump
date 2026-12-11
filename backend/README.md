@@ -92,8 +92,10 @@ if Apple's keys can't be fetched, `/auth/apple` returns 503.
 Presenting a refresh token that was already used ends that whole sign-in (every
 token rotated from it); the app must then show Sign in with Apple again. One
 exception (TASK-72): if the token was swapped for a newer one less than 60 seconds
-ago, the request gets 401 but the sign-in stays valid. This covers a retry after a
-lost reply; the app should keep using the newest refresh token it received.
+ago, the retry gets that same newer refresh token again (with a fresh access
+token), so a lost reply doesn't sign anyone out. If the newer token was itself
+already swapped, the retry gets 401 and the sign-in stays valid. Logging out with
+any token of a sign-in ends the whole sign-in.
 
 ## Dump IDs — TASK-60
 

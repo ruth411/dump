@@ -1,6 +1,8 @@
 """Sign in with Apple, refresh-token rotation and logout."""
 
+import base64
 import hashlib
+import hmac
 import secrets
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -69,7 +71,11 @@ async def _sign_in_once(
     if user is not None:
         # Apple sends email only sometimes; keep the old one unless it changed
         # and no one else already uses the new one. Never touch the name.
-        if identity.email and not await _email_owner(session, identity.email):
+        if (
+            identity.email
+            and identity.email_verified
+            and not await _email_owner(session, identity.email)
+        ):
             user.email = identity.email
     else:
         owner = await _email_owner(session, identity.email) if identity.email else None
@@ -109,9 +115,8 @@ async def refresh(
         raise InvalidRefreshToken
     if token.revoked_at is not None:
         if token.rotated_at is not None and now - token.rotated_at <= REUSE_GRACE:
-            # A retry after a lost reply: the newer token stays valid.
-            await session.rollback()
-            raise InvalidRefreshToken
+            # A retry after a lost reply: hand over the same successor again.
+            return await _resend_successor(session, raw_token, secret, now)
         # Presented again after the grace, logout or revocation: assume theft.
         await session.execute(
             update(RefreshToken)
@@ -126,7 +131,9 @@ async def refresh(
     token.revoked_at = now
     token.rotated_at = now
     user = await session.get_one(User, token.user_id)
-    pair = await _issue_pair(session, user, token.family_id, secret, now)
+    pair = await _issue_pair(
+        session, user, token.family_id, secret, now, raw=_successor(raw_token, secret)
+    )
     await session.commit()
     return pair
 
@@ -134,15 +141,25 @@ async def refresh(
 async def logout(
     session: AsyncSession, raw_token: str, now: datetime | None = None
 ) -> None:
-    """Revoke the token if it is live; unknown tokens are silently ignored."""
-    await session.execute(
-        update(RefreshToken)
-        .where(
-            RefreshToken.token_hash == hash_refresh_token(raw_token),
-            RefreshToken.revoked_at.is_(None),
-        )
-        .values(revoked_at=now or datetime.now(UTC))
+    """End the whole sign-in the token belongs to; unknown tokens are ignored.
+
+    The row lock waits for a refresh in progress, so the token it issues is
+    seen by the UPDATE below (a new statement, so a fresh snapshot).
+    """
+    family_id = await session.scalar(
+        select(RefreshToken.family_id)
+        .where(RefreshToken.token_hash == hash_refresh_token(raw_token))
+        .with_for_update()
     )
+    if family_id is not None:
+        await session.execute(
+            update(RefreshToken)
+            .where(
+                RefreshToken.family_id == family_id,
+                RefreshToken.revoked_at.is_(None),
+            )
+            .values(revoked_at=now or datetime.now(UTC))
+        )
     await session.commit()
 
 
@@ -152,14 +169,62 @@ async def _email_owner(session: AsyncSession, email: str) -> User | None:
     )
 
 
+def _successor(raw_token: str, secret: str) -> str:
+    """The token a rotation issues, derived so a retry can be given it again.
+
+    Only someone holding both the old token and the server secret can work it
+    out, and the old token alone could have been refreshed anyway.
+    """
+    digest = hmac.new(
+        secret.encode(), b"refresh-successor:" + raw_token.encode(), hashlib.sha256
+    ).digest()
+    return base64.urlsafe_b64encode(digest).rstrip(b"=").decode()
+
+
+async def _resend_successor(
+    session: AsyncSession, raw_token: str, secret: str, now: datetime
+) -> TokenPair:
+    """Within the grace: the successor again, with a fresh access token.
+
+    If the successor was itself already swapped or ended, refuse without
+    ending the sign-in: the person holds a newer token.
+    """
+    successor_raw = _successor(raw_token, secret)
+    successor = await session.scalar(
+        select(RefreshToken)
+        .where(RefreshToken.token_hash == hash_refresh_token(successor_raw))
+        .with_for_update()
+    )
+    if (
+        successor is None
+        or successor.revoked_at is not None
+        or successor.expires_at <= now
+    ):
+        await session.rollback()
+        raise InvalidRefreshToken
+    user = await session.get_one(User, successor.user_id)
+    await session.commit()
+    return TokenPair(
+        access_token=create_access_token(user.id, secret, now),
+        refresh_token=successor_raw,
+        expires_in=int(ACCESS_TOKEN_TTL.total_seconds()),
+        user=user,
+    )
+
+
 async def _issue_pair(
     session: AsyncSession,
     user: User,
     family_id: UUID,
     secret: str,
     now: datetime,
+    raw: str | None = None,
 ) -> TokenPair:
-    raw, token_hash = new_refresh_token()
+    """raw: the refresh token to issue; random for a new sign-in."""
+    if raw is None:
+        raw, token_hash = new_refresh_token()
+    else:
+        token_hash = hash_refresh_token(raw)
     session.add(
         RefreshToken(
             user_id=user.id,
