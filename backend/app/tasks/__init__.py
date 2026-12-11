@@ -2,9 +2,10 @@
 
 from celery import Celery
 
-from app.config import Settings
+from app.config import BrokerSettings
 
-celery_app = Celery("dump", broker=str(Settings().redis_url))
+# Only the broker address is needed to start; jobs read other settings when run.
+celery_app = Celery("dump", broker=str(BrokerSettings().redis_url))
 celery_app.conf.update(
     accept_content=["json"],
     task_serializer="json",
