@@ -99,5 +99,5 @@ def test_compose_passes_every_setting_to_app_containers() -> None:
         (Path(__file__).resolve().parents[1] / "docker-compose.yml").read_text()
     )
     required = {name.upper() for name in Settings.model_fields}
-    for service in ("api", "worker"):
+    for service in ("api", "worker", "beat"):
         assert required <= set(compose["services"][service]["environment"]), service

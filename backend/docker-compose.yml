@@ -70,6 +70,13 @@ services:
     environment: *app_environment
     depends_on: *app_dependencies
 
+  # Sends scheduled jobs (like the daily sign-in clean-up) to the worker.
+  beat:
+    build: .
+    command: ["celery", "-A", "app.tasks:celery_app", "beat", "--loglevel=info"]
+    environment: *app_environment
+    depends_on: *app_dependencies
+
 volumes:
   postgres_data:
   redis_data:

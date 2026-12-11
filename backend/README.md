@@ -41,7 +41,7 @@ cp .env.example .env
 docker compose up -d postgres redis minio
 docker compose build
 docker compose run --rm api alembic upgrade head
-docker compose up -d api worker
+docker compose up -d api worker beat
 ```
 
 The database hostname in `.env` is `postgres` and Redis is `redis`, matching the
@@ -143,7 +143,12 @@ ruff format --check .
 For host-run API/Alembic commands, override `DATABASE_URL` to use `localhost`
 instead of `postgres`, and `REDIS_URL` to use `localhost` instead of `redis`.
 Then use `alembic upgrade head`, `uvicorn app.main:app --reload`, or
-`celery -A app.tasks:celery_app worker --loglevel=info`.
+`celery -A app.tasks:celery_app worker --loglevel=info` (and `beat` in place of
+`worker` for scheduled jobs; the worker needs only `REDIS_URL` to start).
+
+Scheduled jobs: every day at 03:17 UTC, refresh tokens more than 7 days past
+expiry and expired sign-in nonces are deleted (TASK-70). Swapped tokens that
+haven't expired are kept, because presenting one is how a stolen token is caught.
 
 Offline migration SQL (does not require a running database):
 

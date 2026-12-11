@@ -25,6 +25,7 @@ DEFAULT_DISPLAY_NAME = "Dump user"
 # lost reply, not theft: refuse it but keep the sign-in.
 REUSE_GRACE = timedelta(seconds=60)
 NONCE_TTL = timedelta(minutes=10)
+STALE_AFTER = timedelta(days=7)
 
 
 class InvalidRefreshToken(Exception):
@@ -205,3 +206,23 @@ async def consume_nonce(
 def _nonce_hash(raw: str) -> str:
     # The same SHA-256 hex digest Apple puts in the identity token's nonce claim.
     return hashlib.sha256(raw.encode()).hexdigest()
+
+
+async def delete_stale_auth_rows(
+    session: AsyncSession, now: datetime | None = None
+) -> tuple[int, int]:
+    """Delete refresh tokens a week past expiry, and expired nonces (TASK-70).
+
+    Rotated tokens stay until they expire: presenting one is how a stolen
+    token is caught. Expired tokens are refused anyway; the week only keeps
+    them around for debugging. Returns (refresh tokens, nonces) deleted.
+    """
+    now = now or datetime.now(UTC)
+    tokens = await session.execute(
+        delete(RefreshToken).where(RefreshToken.expires_at < now - STALE_AFTER)
+    )
+    nonces = await session.execute(
+        delete(SignInNonce).where(SignInNonce.expires_at <= now)
+    )
+    await session.commit()
+    return tokens.rowcount, nonces.rowcount

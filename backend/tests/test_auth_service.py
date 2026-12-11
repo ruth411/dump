@@ -3,6 +3,7 @@
 import asyncio
 import os
 from datetime import UTC, datetime, timedelta
+from uuid import uuid4
 
 import pytest
 from sqlalchemy import select
@@ -14,9 +15,11 @@ from app.services.auth_service import (
     DEFAULT_DISPLAY_NAME,
     NONCE_TTL,
     REUSE_GRACE,
+    STALE_AFTER,
     InvalidRefreshToken,
     TokenPair,
     consume_nonce,
+    delete_stale_auth_rows,
     issue_nonce,
     logout,
     refresh,
@@ -284,3 +287,41 @@ def test_token_pair_repr_hides_tokens() -> None:
     pair = TokenPair("access-secret", "refresh-secret", 900, User(display_name="S"))
     assert "access-secret" not in repr(pair)
     assert "refresh-secret" not in repr(pair)
+
+
+async def test_cleanup_deletes_only_stale_rows(session_factory: Sessions) -> None:
+    """TASK-70: expired rows go; rows that still catch reuse stay."""
+    now = datetime.now(UTC)
+    rows = {
+        "long_expired": RefreshToken(expires_at=now - STALE_AFTER - timedelta(hours=1)),
+        "just_expired": RefreshToken(expires_at=now - timedelta(hours=1)),
+        "revoked_live": RefreshToken(
+            expires_at=now + timedelta(days=20), revoked_at=now - timedelta(days=9)
+        ),
+        "live": RefreshToken(expires_at=now + timedelta(days=20)),
+    }
+    user = User(display_name="Sam")
+    async with session_factory() as session:
+        session.add(user)
+        await session.flush()
+        for name, row in rows.items():
+            row.user_id, row.family_id = user.id, uuid4()
+            row.token_hash = hash_refresh_token(name)
+        session.add_all(rows.values())
+        await session.commit()
+        live_nonce = await issue_nonce(session, now)
+        old_nonce = await issue_nonce(session, now - NONCE_TTL - timedelta(seconds=1))
+    async with session_factory() as session:
+        counts = await delete_stale_auth_rows(session, now)
+    assert counts == (1, 1)
+    async with session_factory() as session:
+        left = set(await session.scalars(select(RefreshToken.token_hash)))
+        assert left == {
+            hash_refresh_token(n) for n in ["just_expired", "revoked_live", "live"]
+        }
+        assert await consume_nonce(session, live_nonce, now)
+        assert not await consume_nonce(session, old_nonce, now)
+
+
+def test_stale_rows_kept_a_week_after_expiry() -> None:
+    assert timedelta(days=7) == STALE_AFTER
