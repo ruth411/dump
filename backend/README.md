@@ -1,29 +1,35 @@
-# Dump backend — TASK-2
+# Dump backend
 
 FastAPI and async SQLAlchemy foundation for `dump.md`. The schema contains the
 specified entities and a 512-dimensional pgvector column. Authentication and trip
 management are included; photo uploads and face processing belong to later tasks.
 
-## Trip endpoints — TASK-4 (in progress)
+## Albums (trips)
 
-Use an access token in `Authorization: Bearer TOKEN` for every trip route:
+An album is a trip. Whoever creates it is the owner, and the owner adds friends as
+members; there are no invite codes. Every route needs `Authorization: Bearer TOKEN`
+and a Dump ID (403 `Choose a Dump ID first`).
 
-| Route | Behavior |
-| --- | --- |
-| `POST /api/v1/trips` | Create with name, date_start, date_end and optional description; creator becomes owner. |
-| `GET /api/v1/trips` | List only your trips. |
-| `GET /api/v1/trips/{id}` | View trip details as a member. |
-| `PATCH /api/v1/trips/{id}` | Owner edits; only the fields sent change. `description` and `cover_photo_id` can be sent as null to clear them; the cover must belong to the trip. |
-| `POST /api/v1/trips/{id}/join` | Join with an 8-character invite_code; case-insensitive and safe to repeat. |
-| `GET /api/v1/trips/{id}/members` | List members' public profiles (with `dump_id`), excluding email addresses. |
+| Route | Who | Behavior |
+| --- | --- | --- |
+| `POST /api/v1/trips` | anyone | Create with `name`, `date_start`, `date_end`, optional `description`; you become the owner. 201 |
+| `GET /api/v1/trips` | anyone | Albums you belong to, newest first |
+| `GET /api/v1/trips/{id}` | members | Album details |
+| `PATCH /api/v1/trips/{id}` | owner | Only the fields sent change. `description` and `cover_photo_id` can be sent as null to clear them; the cover must be a photo in this album |
+| `GET /api/v1/trips/{id}/members` | members | Public profiles with `dump_id`, never email |
+| `POST /api/v1/trips/{id}/members` | owner | `{"user_id": ...}` adds one of your friends at once. 201, or 200 if already a member. Non-friends: 422 |
+| `DELETE /api/v1/trips/{id}/members/{user_id}` | owner | Removes a member (not the owner). 204 |
+| `POST /api/v1/trips/{id}/leave` | members | You leave. 204. The owner can't leave (422); they delete instead |
+| `DELETE /api/v1/trips/{id}` | owner | Deletes the album with everyone's photos in it. 204 |
 
-Unknown trips and trips you do not belong to both return 404. Non-owner members
-cannot change trip metadata (403). Start with no cover and assign a photo after
-uploading it to the trip. Invalid names, dates, invite formats and covers return
-422, as do a null name or date and an end date before the start date.
+People who are not members get 404, so they can't tell an album exists; members
+who are not the owner get 403 for owner actions. Invalid names, dates, covers, a
+null name or date, or an end date before the start return 422.
 
-Trip deletion is pending the user's shared-photo deletion decision. Anonymous
-invite viewing and invite expiration/disable controls are separate TASK-38/39.
+When a member leaves or is removed, the photos they uploaded and their face tags
+stay in the album; they just lose access in Dump. Unfriending someone doesn't
+remove them from albums. Deleting an album doesn't yet delete the stored photo
+files (TASK-73, after storage arrives in TASK-6).
 
 ## Run with Docker
 
