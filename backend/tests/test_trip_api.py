@@ -582,3 +582,75 @@ async def test_trip_routes_require_a_dump_id(
     )
     assert response.status_code == 403
     assert response.json()["detail"] == "Choose a Dump ID first"
+
+
+async def hold_trip_while(
+    session_factory: async_sessionmaker[AsyncSession], trip_id: str, *calls
+) -> list[httpx.Response]:
+    """Start the calls while the album row is locked, then let them race."""
+    async with session_factory() as holder:
+        await holder.execute(
+            select(Trip).where(Trip.id == UUID(trip_id)).with_for_update()
+        )
+        tasks = []
+        for call in calls:
+            tasks.append(asyncio.ensure_future(call))
+            await asyncio.sleep(0.15)
+        await holder.rollback()
+    return list(await asyncio.gather(*tasks))
+
+
+async def test_simultaneous_date_edits_never_break_the_date_order(
+    api: httpx.AsyncClient,
+    people: list[UUID],
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """TASK-74: each edit alone is fine; together they'd end before they start."""
+    owner = people[0]
+    trip = await create_trip(api, owner)
+    url = f"/api/v1/trips/{trip['id']}"
+    responses = await hold_trip_while(
+        session_factory,
+        trip["id"],
+        api.patch(url, json={"date_start": "2026-06-03"}, headers=headers(owner)),
+        api.patch(url, json={"date_end": "2026-06-01"}, headers=headers(owner)),
+    )
+    assert sorted(r.status_code for r in responses) == [200, 422]
+    saved = (await api.get(url, headers=headers(owner))).json()
+    assert saved["date_start"] <= saved["date_end"]
+
+
+async def test_adding_a_member_while_the_album_is_deleted(
+    api: httpx.AsyncClient,
+    people: list[UUID],
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """TASK-74: the add finds the album gone (404), not a database error."""
+    owner, friend, _ = people
+    await befriend(session_factory, owner, friend)
+    trip = await create_trip(api, owner)
+    url = f"/api/v1/trips/{trip['id']}"
+    deleted, added = await hold_trip_while(
+        session_factory,
+        trip["id"],
+        api.delete(url, headers=headers(owner)),
+        add_member(api, owner, trip["id"], friend),
+    )
+    assert (deleted.status_code, added.status_code) == (204, 404)
+
+
+async def test_editing_while_the_album_is_deleted(
+    api: httpx.AsyncClient,
+    people: list[UUID],
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    owner = people[0]
+    trip = await create_trip(api, owner)
+    url = f"/api/v1/trips/{trip['id']}"
+    deleted, edited = await hold_trip_while(
+        session_factory,
+        trip["id"],
+        api.delete(url, headers=headers(owner)),
+        api.patch(url, json={"name": "Renamed"}, headers=headers(owner)),
+    )
+    assert (deleted.status_code, edited.status_code) == (204, 404)

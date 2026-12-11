@@ -46,13 +46,22 @@ async def list_trips(session: AsyncSession, user_id: UUID) -> list[Trip]:
     )
 
 
-async def get_trip(session: AsyncSession, trip_id: UUID, user_id: UUID) -> Trip:
-    """Hide trip existence from people who are not members."""
-    trip = await session.scalar(
+async def get_trip(
+    session: AsyncSession, trip_id: UUID, user_id: UUID, *, lock: bool = False
+) -> Trip:
+    """Hide trip existence from people who are not members.
+
+    lock: hold the album row until commit, so changes to one album happen one
+    at a time and each sees the last one's result (TASK-74).
+    """
+    query = (
         select(Trip)
         .join(TripMember, TripMember.trip_id == Trip.id)
         .where(Trip.id == trip_id, TripMember.user_id == user_id)
     )
+    if lock:
+        query = query.with_for_update(of=Trip)
+    trip = await session.scalar(query)
     if trip is None:
         raise HTTPException(404, "Trip not found")
     return trip
@@ -61,9 +70,10 @@ async def get_trip(session: AsyncSession, trip_id: UUID, user_id: UUID) -> Trip:
 async def get_owned_trip(session: AsyncSession, trip_id: UUID, user_id: UUID) -> Trip:
     """404 for non-members, 403 for members who are not the owner.
 
-    trips.created_by is the single source of truth for ownership.
+    trips.created_by is the single source of truth for ownership. The album
+    row stays locked until commit; every owner action changes the album.
     """
-    trip = await get_trip(session, trip_id, user_id)
+    trip = await get_trip(session, trip_id, user_id, lock=True)
     if trip.created_by != user_id:
         raise HTTPException(403, "Only the album owner can do this")
     return trip
@@ -145,7 +155,7 @@ async def leave_trip(session: AsyncSession, trip_id: UUID, user_id: UUID) -> Non
 
     User decision (TASK-56): the owner can't leave, only delete the album.
     """
-    trip = await get_trip(session, trip_id, user_id)
+    trip = await get_trip(session, trip_id, user_id, lock=True)
     if trip.created_by == user_id:
         raise HTTPException(422, "The owner can't leave; delete the album instead")
     await session.execute(
@@ -161,9 +171,8 @@ async def delete_trip(session: AsyncSession, trip_id: UUID, owner_id: UUID) -> N
 
     Stored photo files are not deleted yet: storage arrives with TASK-6.
     """
+    # Locked: no one is added or edits it while it is being deleted.
     await get_owned_trip(session, trip_id, owner_id)
-    # Lock the album so no one is added while it is being deleted.
-    await session.execute(select(Trip.id).where(Trip.id == trip_id).with_for_update())
     photo_ids = select(Photo.id).where(Photo.trip_id == trip_id).scalar_subquery()
     # Break the reference cycles first, then delete from the leaves inward.
     await session.execute(
