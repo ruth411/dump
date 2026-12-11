@@ -74,10 +74,15 @@ async def update_trip(
     user_id: UUID,
     body: TripUpdate,
 ) -> Trip:
-    """Only the owner can replace trip metadata or select a cover."""
+    """Only the owner can edit; only the fields sent change (TASK-58)."""
     trip = await get_trip(session, trip_id, user_id)
     if trip.created_by != user_id:
         raise HTTPException(403, "Only the trip owner can update this trip")
+    changes = body.model_dump(exclude_unset=True)
+    start = changes.get("date_start", trip.date_start)
+    end = changes.get("date_end", trip.date_end)
+    if end < start:
+        raise HTTPException(422, "End date must be on or after start date")
     if body.cover_photo_id is not None:
         photo = await session.scalar(
             select(Photo.id).where(
@@ -87,7 +92,7 @@ async def update_trip(
         )
         if photo is None:
             raise HTTPException(422, "Cover photo must belong to this trip")
-    for key, value in body.model_dump().items():
+    for key, value in changes.items():
         setattr(trip, key, value)
     await session.commit()
     return trip

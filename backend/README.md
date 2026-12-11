@@ -13,14 +13,14 @@ Use an access token in `Authorization: Bearer TOKEN` for every trip route:
 | `POST /api/v1/trips` | Create with name, date_start, date_end and optional description; creator becomes owner. |
 | `GET /api/v1/trips` | List only your trips. |
 | `GET /api/v1/trips/{id}` | View trip details as a member. |
-| `PUT /api/v1/trips/{id}` | Owner replaces editable metadata; optional cover_photo_id must belong to the trip. |
+| `PATCH /api/v1/trips/{id}` | Owner edits; only the fields sent change. `description` and `cover_photo_id` can be sent as null to clear them; the cover must belong to the trip. |
 | `POST /api/v1/trips/{id}/join` | Join with an 8-character invite_code; case-insensitive and safe to repeat. |
 | `GET /api/v1/trips/{id}/members` | List members' public profiles (with `dump_id`), excluding email addresses. |
 
 Unknown trips and trips you do not belong to both return 404. Non-owner members
 cannot change trip metadata (403). Start with no cover and assign a photo after
 uploading it to the trip. Invalid names, dates, invite formats and covers return
-422. PUT requires the name and both dates; omitted description/cover become null.
+422, as do a null name or date and an end date before the start date.
 
 Trip deletion is pending the user's shared-photo deletion decision. Anonymous
 invite viewing and invite expiration/disable controls are separate TASK-38/39.

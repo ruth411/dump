@@ -41,7 +41,7 @@ async def get_trip(
     return await trip_service.get_trip(session, trip_id, user.id)
 
 
-@router.put("/{trip_id}", response_model=TripOut)
+@router.patch("/{trip_id}", response_model=TripOut)
 async def update_trip(
     trip_id: UUID,
     body: TripUpdate,

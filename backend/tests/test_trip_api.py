@@ -11,7 +11,7 @@ import pytest_asyncio
 from conftest import auth_headers as headers
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.models import Photo, User
+from app.models import Photo, Trip, User
 from app.services import trip_service
 
 pytestmark = pytest.mark.skipif(
@@ -100,20 +100,117 @@ async def test_only_owner_can_update(
         headers=headers(friend),
     )
     body = TRIP | {"name": "Updated"}
-    assert (await api.put(url, json=body, headers=headers(friend))).status_code == 403
-    assert (await api.put(url, json=body, headers=headers(outsider))).status_code == 404
-    response = await api.put(url, json=body, headers=headers(owner))
+    assert (await api.patch(url, json=body, headers=headers(friend))).status_code == 403
+    assert (
+        await api.patch(url, json=body, headers=headers(outsider))
+    ).status_code == 404
+    response = await api.patch(url, json=body, headers=headers(owner))
     assert response.status_code == 200 and response.json()["name"] == "Updated"
     assert (
-        await api.put(
+        await api.patch(
             url, json=TRIP | {"date_end": "2026-05-01"}, headers=headers(owner)
         )
     ).status_code == 422
     assert (
-        await api.put(
+        await api.patch(
             url, json=TRIP | {"cover_photo_id": str(uuid4())}, headers=headers(owner)
         )
     ).status_code == 422
+
+
+async def test_edit_changes_only_the_fields_sent(
+    api: httpx.AsyncClient,
+    people: list[UUID],
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """TASK-58: renaming must not wipe the cover or the description."""
+    owner = people[0]
+    trip = await create_trip(api, owner)
+    url = f"/api/v1/trips/{trip['id']}"
+    async with session_factory() as session:
+        photo = Photo(
+            trip_id=UUID(trip["id"]),
+            uploaded_by=owner,
+            s3_key="original.jpg",
+            thumbnail_s3_key="thumb.jpg",
+            phash="0" * 16,
+            dhash="0" * 16,
+            width=100,
+            height=100,
+            file_size_bytes=100,
+        )
+        session.add(photo)
+        await session.commit()
+    first = await api.patch(
+        url,
+        json={"description": "Beach week", "cover_photo_id": str(photo.id)},
+        headers=headers(owner),
+    )
+    assert first.status_code == 200, first.text
+    renamed = await api.patch(url, json={"name": "Goa"}, headers=headers(owner))
+    assert renamed.status_code == 200
+    assert renamed.json() | {"name": "Goa"} == first.json() | {"name": "Goa"}
+    assert renamed.json()["cover_photo_id"] == str(photo.id)
+    assert renamed.json()["description"] == "Beach week"
+    cleared = await api.patch(
+        url, json={"description": None, "cover_photo_id": None}, headers=headers(owner)
+    )
+    assert cleared.json()["description"] is None
+    assert cleared.json()["cover_photo_id"] is None
+    assert cleared.json()["name"] == "Goa"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"name": None},
+        {"name": "   "},
+        {"date_start": None},
+        {"date_end": None},
+        {"date_end": "2026-05-31"},  # before the saved start (2026-06-01)
+        {"date_start": "2026-06-04"},  # after the saved end (2026-06-03)
+        {"invite_code": "AAAA1111"},
+        {"created_by": str(uuid4())},
+    ],
+)
+async def test_edit_rejects_bad_changes(
+    api: httpx.AsyncClient, people: list[UUID], change: dict
+) -> None:
+    trip = await create_trip(api, people[0])
+    url = f"/api/v1/trips/{trip['id']}"
+    response = await api.patch(url, json=change, headers=headers(people[0]))
+    assert response.status_code == 422
+    after = (await api.get(url, headers=headers(people[0]))).json()
+    assert after == trip
+
+
+async def test_moving_both_dates_together_is_allowed(
+    api: httpx.AsyncClient, people: list[UUID]
+) -> None:
+    trip = await create_trip(api, people[0])
+    response = await api.patch(
+        f"/api/v1/trips/{trip['id']}",
+        json={"date_start": "2026-07-01", "date_end": "2026-07-05"},
+        headers=headers(people[0]),
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["date_start"] == "2026-07-01"
+
+
+async def test_trip_with_long_saved_description_still_loads(
+    api: httpx.AsyncClient,
+    people: list[UUID],
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """TASK-57: input limits must not run on responses."""
+    trip = await create_trip(api, people[0])
+    async with session_factory() as session:
+        row = await session.get_one(Trip, UUID(trip["id"]))
+        row.description = "x" * 12_000
+        await session.commit()
+    for url in ["/api/v1/trips", f"/api/v1/trips/{trip['id']}"]:
+        response = await api.get(url, headers=headers(people[0]))
+        assert response.status_code == 200, response.text
 
 
 async def test_simultaneous_joins_create_one_membership(
@@ -175,13 +272,13 @@ async def test_cover_must_belong_to_trip(
         await session.commit()
     url = f"/api/v1/trips/{trip['id']}"
     assert (
-        await api.put(
+        await api.patch(
             url,
             json=TRIP | {"cover_photo_id": str(photos[1].id)},
             headers=headers(people[0]),
         )
     ).status_code == 422
-    result = await api.put(
+    result = await api.patch(
         url,
         json=TRIP | {"cover_photo_id": str(photos[0].id)},
         headers=headers(people[0]),
@@ -211,7 +308,7 @@ TRIP_ROUTES = [
     ("post", "/api/v1/trips"),
     ("get", "/api/v1/trips"),
     ("get", "/api/v1/trips/{id}"),
-    ("put", "/api/v1/trips/{id}"),
+    ("patch", "/api/v1/trips/{id}"),
     ("post", "/api/v1/trips/{id}/join"),
     ("get", "/api/v1/trips/{id}/members"),
 ]
@@ -221,7 +318,7 @@ TRIP_ROUTES = [
 async def test_trip_routes_require_login(
     api: httpx.AsyncClient, method: str, path: str
 ) -> None:
-    kwargs = {"json": TRIP} if method in ["post", "put"] else {}
+    kwargs = {"json": TRIP} if method in ["post", "patch"] else {}
     response = await api.request(method, path.format(id=uuid4()), **kwargs)
     assert response.status_code == 401
 
@@ -238,7 +335,7 @@ async def test_trip_routes_require_a_dump_id(
     async with session_factory() as session:
         session.add(newcomer)
         await session.commit()
-    kwargs = {"json": TRIP} if method in ["post", "put"] else {}
+    kwargs = {"json": TRIP} if method in ["post", "patch"] else {}
     response = await api.request(
         method, path.format(id=uuid4()), headers=headers(newcomer.id), **kwargs
     )
