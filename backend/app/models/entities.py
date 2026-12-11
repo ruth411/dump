@@ -21,6 +21,10 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
+# TASK-60: 3-20 characters, lowercase ASCII letters, digits, "_" and "."; starts
+# with a letter. Stored lowercase, so plain uniqueness is unique ignoring case.
+DUMP_ID_PATTERN = r"^[a-z][a-z0-9_.]{2,19}$"
+
 
 class Base(DeclarativeBase):
     """Shared metadata with deterministic names for future migrations."""
@@ -37,20 +41,29 @@ class Base(DeclarativeBase):
 
 
 class User(Base):
-    """Account profile; authentication credentials are added by TASK-3."""
+    """Account profile; people sign in with Apple only (TASK-3)."""
 
     __tablename__ = "users"
 
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
-    email: Mapped[str] = mapped_column(String(320))
+    # Apple's stable user ID (identity token "sub"). Nullable only so the
+    # migration accepts rows created before sign-in existed.
+    apple_sub: Mapped[str | None] = mapped_column(String(255), unique=True)
+    # Apple may not share an email, and it may be a private relay address.
+    email: Mapped[str | None] = mapped_column(String(320))
     display_name: Mapped[str] = mapped_column(String(255))
     avatar_url: Mapped[str | None]
+    # How other people find and add this person; NULL until they choose one.
+    dump_id: Mapped[str | None] = mapped_column(String(20), unique=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
     claimed_clusters: Mapped[list["FaceCluster"]] = relationship(lazy="raise")
 
-    __table_args__ = (Index("uq_users_email_lower", func.lower(email), unique=True),)
+    __table_args__ = (
+        Index("uq_users_email_lower", func.lower(email), unique=True),
+        CheckConstraint(f"dump_id ~ '{DUMP_ID_PATTERN}'", name="dump_id_format"),
+    )
 
     @property
     def face_cluster_ids(self) -> list[UUID]:
@@ -58,8 +71,72 @@ class User(Base):
         return [cluster.id for cluster in self.claimed_clusters]
 
 
+class Friendship(Base):
+    """A friend request, then a friendship once accepted (TASK-61).
+
+    One row per pair of people, whoever asked first. Declining or cancelling
+    deletes the row, so the request can be sent again later.
+    """
+
+    __tablename__ = "friendships"
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    requester_id: Mapped[UUID] = mapped_column(ForeignKey("users.id"), index=True)
+    addressee_id: Mapped[UUID] = mapped_column(ForeignKey("users.id"), index=True)
+    status: Mapped[str] = mapped_column(String(16))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    requester: Mapped[User] = relationship(foreign_keys=[requester_id], lazy="raise")
+    addressee: Mapped[User] = relationship(foreign_keys=[addressee_id], lazy="raise")
+
+    __table_args__ = (
+        CheckConstraint("requester_id <> addressee_id", name="not_self"),
+        CheckConstraint("status IN ('pending', 'accepted')", name="status"),
+        CheckConstraint(
+            "(status = 'accepted') = (accepted_at IS NOT NULL)", name="accepted_at"
+        ),
+        Index(
+            "uq_friendships_pair",
+            func.least(requester_id, addressee_id),
+            func.greatest(requester_id, addressee_id),
+            unique=True,
+        ),
+    )
+
+
+class SignInNonce(Base):
+    """A server-issued Sign in with Apple nonce; single use (TASK-71)."""
+
+    __tablename__ = "sign_in_nonces"
+
+    # SHA-256 of the raw nonce, which is what Apple's identity token carries.
+    nonce_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class RefreshToken(Base):
+    """One refresh token; only its SHA-256 hash is stored. Rotated on each use."""
+
+    __tablename__ = "refresh_tokens"
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id"), index=True)
+    # All tokens descended from one sign-in; reuse of a revoked one revokes all.
+    family_id: Mapped[UUID] = mapped_column(index=True)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Set only when swapped for a newer token (not on logout or family revoke).
+    rotated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+
 class Trip(Base):
-    """Shared photo album and invitation code."""
+    """Shared photo album; the owner adds friends as members (TASK-62)."""
 
     __tablename__ = "trips"
 
@@ -71,18 +148,14 @@ class Trip(Base):
     )
     date_start: Mapped[date]
     date_end: Mapped[date]
-    invite_code: Mapped[str] = mapped_column(String(8))
+    # The owner. Only the owner edits, adds and removes members, and deletes.
     created_by: Mapped[UUID] = mapped_column(ForeignKey("users.id"), index=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
     members: Mapped[list["TripMember"]] = relationship(lazy="raise")
 
-    __table_args__ = (
-        CheckConstraint("date_end >= date_start", name="date_range"),
-        CheckConstraint("invite_code ~ '^[A-Za-z0-9]{8}$'", name="invite_code_format"),
-        Index("uq_trips_invite_code_lower", func.lower(invite_code), unique=True),
-    )
+    __table_args__ = (CheckConstraint("date_end >= date_start", name="date_range"),)
 
 
 class TripMember(Base):

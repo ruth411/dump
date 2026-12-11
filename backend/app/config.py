@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from pydantic import Field, PostgresDsn, RedisDsn, field_validator
+from pydantic import Field, PostgresDsn, RedisDsn, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # backend/.env, wherever commands are run from.
@@ -27,7 +27,20 @@ class DatabaseSettings(BaseSettings):
         return value
 
 
-class Settings(DatabaseSettings):
-    """Require explicit database and broker addresses; never default credentials."""
+class BrokerSettings(BaseSettings):
+    """Redis address only, for the Celery worker to start (TASK-66)."""
+
+    model_config = SettingsConfigDict(
+        env_file=ENV_FILE, extra="ignore", hide_input_in_errors=True
+    )
 
     redis_url: RedisDsn = Field(repr=False)
+
+
+class Settings(DatabaseSettings, BrokerSettings):
+    """Require explicit database and broker addresses; never default credentials."""
+
+    # Signs access tokens; generate with secrets.token_urlsafe(48).
+    jwt_secret: SecretStr = Field(min_length=32)
+    # The iOS app's bundle ID: the audience of Apple identity tokens.
+    apple_bundle_id: str = Field(min_length=1)

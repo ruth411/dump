@@ -49,6 +49,8 @@ services:
     environment: &app_environment
       DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL in .env}
       REDIS_URL: ${REDIS_URL:?Set REDIS_URL in .env}
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env}
+      APPLE_BUNDLE_ID: ${APPLE_BUNDLE_ID:?Set APPLE_BUNDLE_ID in .env}
     ports:
       - "127.0.0.1:8000:8000"
     depends_on: &app_dependencies
@@ -65,6 +67,13 @@ services:
   worker:
     build: .
     command: ["celery", "-A", "app.tasks:celery_app", "worker", "--loglevel=info"]
+    environment: *app_environment
+    depends_on: *app_dependencies
+
+  # Sends scheduled jobs (like the daily sign-in clean-up) to the worker.
+  beat:
+    build: .
+    command: ["celery", "-A", "app.tasks:celery_app", "beat", "--loglevel=info"]
     environment: *app_environment
     depends_on: *app_dependencies
 

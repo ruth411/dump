@@ -6,3 +6,15 @@
 **/.env
 **/.env.*
 !**/.env.example
+
+# Project tracking (local only)
+.tracker/
+epics/
+
+# Plans and designs stay local (never committed)
+docs/superpowers/
+
+# Xcode
+**/xcuserdata/
+**/DerivedData/
+*.xcuserstate

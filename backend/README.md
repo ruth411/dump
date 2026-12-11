@@ -1,8 +1,35 @@
-# Dump backend — TASK-2
+# Dump backend
 
 FastAPI and async SQLAlchemy foundation for `dump.md`. The schema contains the
-seven specified entities and a 512-dimensional pgvector column. Auth, trip routes,
-uploads and photo/face processing belong to subsequent tasks.
+specified entities and a 512-dimensional pgvector column. Authentication and trip
+management are included; photo uploads and face processing belong to later tasks.
+
+## Albums (trips)
+
+An album is a trip. Whoever creates it is the owner, and the owner adds friends as
+members; there are no invite codes. Every route needs `Authorization: Bearer TOKEN`
+and a Dump ID (403 `Choose a Dump ID first`).
+
+| Route | Who | Behavior |
+| --- | --- | --- |
+| `POST /api/v1/trips` | anyone | Create with `name`, `date_start`, `date_end`, optional `description`; you become the owner. 201 |
+| `GET /api/v1/trips` | anyone | Albums you belong to, newest first |
+| `GET /api/v1/trips/{id}` | members | Album details |
+| `PATCH /api/v1/trips/{id}` | owner | Only the fields sent change. `description` and `cover_photo_id` can be sent as null to clear them; the cover must be a photo in this album |
+| `GET /api/v1/trips/{id}/members` | members | Public profiles with `dump_id`, never email |
+| `POST /api/v1/trips/{id}/members` | owner | `{"user_id": ...}` adds one of your friends at once. 201, or 200 if already a member. Non-friends: 422 |
+| `DELETE /api/v1/trips/{id}/members/{user_id}` | owner | Removes a member (not the owner). 204 |
+| `POST /api/v1/trips/{id}/leave` | members | You leave. 204. The owner can't leave (422); they delete instead |
+| `DELETE /api/v1/trips/{id}` | owner | Deletes the album with everyone's photos in it. 204 |
+
+People who are not members get 404, so they can't tell an album exists; members
+who are not the owner get 403 for owner actions. Invalid names, dates, covers, a
+null name or date, or an end date before the start return 422.
+
+When a member leaves or is removed, the photos they uploaded and their face tags
+stay in the album; they just lose access in Dump. Unfriending someone doesn't
+remove them from albums. Deleting an album doesn't yet delete the stored photo
+files (TASK-73, after storage arrives in TASK-6).
 
 ## Run with Docker
 
@@ -14,7 +41,7 @@ cp .env.example .env
 docker compose up -d postgres redis minio
 docker compose build
 docker compose run --rm api alembic upgrade head
-docker compose up -d api worker
+docker compose up -d api worker beat
 ```
 
 The database hostname in `.env` is `postgres` and Redis is `redis`, matching the
@@ -37,6 +64,71 @@ dependencies and takes longer. The upstream [source build instructions](https://
 describe this distribution. Other base image tags track their release families;
 pin verified image digests before deployment.
 
+## Auth settings
+
+Sign-in needs two settings in `.env` (see `.env.example`):
+
+- `JWT_SECRET` — signs access tokens; at least 32 characters. Generate one with
+  `python -c "import secrets; print(secrets.token_urlsafe(48))"` and keep it out of Git.
+- `APPLE_BUNDLE_ID` — the iOS app's bundle ID. Apple identity tokens must be issued
+  for this ID.
+
+## Auth API
+
+Sign in with Apple is the only sign-in method. All bodies are JSON.
+
+| Endpoint | Body | Success |
+|---|---|---|
+| `POST /api/v1/auth/nonce` | none | 200 `{nonce, expires_in}`: a single-use nonce, valid 10 minutes |
+| `POST /api/v1/auth/apple` | `identity_token`, `nonce` (the raw nonce from `/auth/nonce` that the app gave Apple; single use), optional `full_name {given_name, family_name}` (Apple shares it on first sign-in only) | 200 token response |
+| `POST /api/v1/auth/refresh` | `refresh_token` | 200 token response; the old refresh token stops working |
+| `POST /api/v1/auth/logout` | `refresh_token` | 204, even for unknown tokens |
+
+Token response: `access_token` (JWT, 15 minutes), `refresh_token` (opaque, 30 days,
+single use), `token_type: "bearer"`, `expires_in` (seconds), `user {id, email, display_name, avatar_url, dump_id}`.
+Send `Authorization: Bearer <access_token>` to protected routes. Invalid tokens get 401;
+if Apple's keys can't be fetched, `/auth/apple` returns 503.
+
+Presenting a refresh token that was already used ends that whole sign-in (every
+token rotated from it); the app must then show Sign in with Apple again. One
+exception (TASK-72): if the token was swapped for a newer one less than 60 seconds
+ago, the retry gets that same newer refresh token again (with a fresh access
+token), so a lost reply doesn't sign anyone out. If the newer token was itself
+already swapped, the retry gets 401 and the sign-in stays valid. Logging out with
+any token of a sign-in ends the whole sign-in.
+
+## Dump IDs — TASK-60
+
+A Dump ID (shown as `@sam_lee`) is how people find each other. It is 3–20
+characters: lowercase letters, digits, `_` and `.`, starting with a letter. Input
+is trimmed and lowercased, so it is unique ignoring case. It is chosen once;
+`dump_id` is `null` until then, and trip routes answer 403 `Choose a Dump ID first`.
+
+| Endpoint | Success | Errors |
+|---|---|---|
+| `GET /api/v1/me` | Your profile: `id, email, display_name, avatar_url, dump_id` | 401 |
+| `PUT /api/v1/me/dump-id` with `{"dump_id": "sam_lee"}` | Your updated profile | 409 `Dump ID is taken`, 409 `Dump ID already chosen`, 422 invalid |
+| `GET /api/v1/users/by-dump-id/{dump_id}` | Public profile: `id, dump_id, display_name, avatar_url` (never email) | 404 `No one has that Dump ID` |
+
+Lookup is exact match only (ignoring case): no partial search or browsing.
+
+## Friends — TASK-61
+
+Friends are added by Dump ID and must accept. All routes need sign-in and a Dump
+ID (403 `Choose a Dump ID first`). Requests and friends show public profiles only.
+
+| Endpoint | Result |
+|---|---|
+| `POST /api/v1/friends/requests` with `{"dump_id": "alex"}` | 201 new request. 200 if it already exists, you're already friends, or they had asked you (that accepts theirs). 404 unknown Dump ID; 400 yourself |
+| `GET /api/v1/friends/requests` | Pending `{incoming, outgoing}`; each has `id, status, from_user, to_user, created_at, accepted_at` |
+| `POST /api/v1/friends/requests/{id}/accept` | 200; only the person asked |
+| `POST /api/v1/friends/requests/{id}/decline` | 204; only the person asked. The request is deleted, so it can be sent again |
+| `DELETE /api/v1/friends/requests/{id}` | 204; the sender cancels their pending request |
+| `GET /api/v1/friends` | `[{user, since}]`, sorted by Dump ID |
+| `DELETE /api/v1/friends/{user_id}` | 204; either friend. Shared albums are not affected |
+
+Requests you may not act on, or that are no longer pending, return 404.
+
 ## Python development and checks
 
 Use Python 3.12+ (the system `python3` may be older):
@@ -53,7 +145,12 @@ ruff format --check .
 For host-run API/Alembic commands, override `DATABASE_URL` to use `localhost`
 instead of `postgres`, and `REDIS_URL` to use `localhost` instead of `redis`.
 Then use `alembic upgrade head`, `uvicorn app.main:app --reload`, or
-`celery -A app.tasks:celery_app worker --loglevel=info`.
+`celery -A app.tasks:celery_app worker --loglevel=info` (and `beat` in place of
+`worker` for scheduled jobs; the worker needs only `REDIS_URL` to start).
+
+Scheduled jobs: every day at 03:17 UTC, refresh tokens more than 7 days past
+expiry and expired sign-in nonces are deleted (TASK-70). Swapped tokens that
+haven't expired are kept, because presenting one is how a stolen token is caught.
 
 Offline migration SQL (does not require a running database):
 

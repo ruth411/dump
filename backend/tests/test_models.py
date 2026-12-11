@@ -20,6 +20,9 @@ def test_source_entities_and_relationships() -> None:
         "face_detections",
         "face_clusters",
         "duplicate_groups",
+        "refresh_tokens",
+        "sign_in_nonces",
+        "friendships",
     }
     assert FaceDetection.__table__.c.embedding.type.dim == 512
     assert Trip.members.property.mapper.class_ is TripMember
@@ -71,6 +74,13 @@ def test_alembic_floor_supports_path_separator() -> None:
     assert "alembic>=1.16,<2" in pins
 
 
+def test_pyjwt_floor_is_the_tested_version() -> None:
+    """TASK-69: 2.15 adds the cooldown on refetching keys for unknown key IDs."""
+    backend = Path(__file__).resolve().parents[1]
+    pins = (backend / "requirements.txt").read_text().splitlines()
+    assert "PyJWT[crypto]>=2.15,<3" in pins
+
+
 def test_trip_member_unique_constraint_names_both_columns(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -116,3 +126,108 @@ def test_existing_0001_receives_forward_changes(
     assert "CASE WHEN jsonb_typeof(bounding_box)" in sql
     assert "UPDATE alembic_version SET version_num='0002'" in sql
     assert "DROP TABLE" not in sql
+
+
+def test_apple_sign_in_migration_sql(monkeypatch: pytest.MonkeyPatch) -> None:
+    """TASK-3: 0003 adds the Apple ID and refresh tokens without dropping data."""
+    monkeypatch.setenv("DATABASE_URL", "postgresql+asyncpg://localhost/dump_test")
+    backend = Path(__file__).resolve().parents[1]
+    output = StringIO()
+    command.upgrade(
+        Config(str(backend / "alembic.ini"), output_buffer=output),
+        "0002:head",
+        sql=True,
+    )
+    sql = output.getvalue()
+    assert "ADD COLUMN apple_sub" in sql
+    assert "CREATE TABLE refresh_tokens" in sql
+    assert "ALTER COLUMN email DROP NOT NULL" in sql
+    assert "UPDATE alembic_version SET version_num='0003'" in sql
+    assert "DROP TABLE" not in sql
+
+
+def test_dump_id_migration_sql(monkeypatch: pytest.MonkeyPatch) -> None:
+    """TASK-60: 0004 adds an optional, unique, checked Dump ID column."""
+    monkeypatch.setenv("DATABASE_URL", "postgresql+asyncpg://localhost/dump_test")
+    backend = Path(__file__).resolve().parents[1]
+    output = StringIO()
+    command.upgrade(
+        Config(str(backend / "alembic.ini"), output_buffer=output),
+        "0003:0004",
+        sql=True,
+    )
+    sql = output.getvalue()
+    assert "ADD COLUMN dump_id VARCHAR(20)" in sql
+    assert "uq_users_dump_id" in sql
+    assert "ck_users_dump_id_format" in sql
+    assert "UPDATE alembic_version SET version_num='0004'" in sql
+    assert "DROP" not in sql
+
+
+def test_refresh_grace_migration_sql(monkeypatch: pytest.MonkeyPatch) -> None:
+    """TASK-72: 0005 records when a refresh token was rotated."""
+    monkeypatch.setenv("DATABASE_URL", "postgresql+asyncpg://localhost/dump_test")
+    backend = Path(__file__).resolve().parents[1]
+    output = StringIO()
+    command.upgrade(
+        Config(str(backend / "alembic.ini"), output_buffer=output),
+        "0004:0005",
+        sql=True,
+    )
+    sql = output.getvalue()
+    assert (
+        "ALTER TABLE refresh_tokens ADD COLUMN rotated_at TIMESTAMP WITH TIME ZONE"
+        in sql
+    )
+    assert "UPDATE alembic_version SET version_num='0005'" in sql
+    assert "DROP" not in sql
+
+
+def test_sign_in_nonce_migration_sql(monkeypatch: pytest.MonkeyPatch) -> None:
+    """TASK-71: 0006 stores server-issued sign-in nonces (hashes only)."""
+    monkeypatch.setenv("DATABASE_URL", "postgresql+asyncpg://localhost/dump_test")
+    backend = Path(__file__).resolve().parents[1]
+    output = StringIO()
+    command.upgrade(
+        Config(str(backend / "alembic.ini"), output_buffer=output),
+        "0005:0006",
+        sql=True,
+    )
+    sql = output.getvalue()
+    assert "CREATE TABLE sign_in_nonces" in sql
+    assert "UPDATE alembic_version SET version_num='0006'" in sql
+    assert "DROP" not in sql
+
+
+def test_friendships_migration_sql(monkeypatch: pytest.MonkeyPatch) -> None:
+    """TASK-61: 0007 adds the friendships table."""
+    monkeypatch.setenv("DATABASE_URL", "postgresql+asyncpg://localhost/dump_test")
+    backend = Path(__file__).resolve().parents[1]
+    output = StringIO()
+    command.upgrade(
+        Config(str(backend / "alembic.ini"), output_buffer=output),
+        "0006:0007",
+        sql=True,
+    )
+    sql = output.getvalue()
+    assert "CREATE TABLE friendships" in sql
+    assert "uq_friendships_pair" in sql
+    assert "UPDATE alembic_version SET version_num='0007'" in sql
+    assert "DROP" not in sql
+
+
+def test_remove_invite_codes_migration_sql(monkeypatch: pytest.MonkeyPatch) -> None:
+    """TASK-62: 0008 drops invite codes and nothing else."""
+    monkeypatch.setenv("DATABASE_URL", "postgresql+asyncpg://localhost/dump_test")
+    backend = Path(__file__).resolve().parents[1]
+    output = StringIO()
+    command.upgrade(
+        Config(str(backend / "alembic.ini"), output_buffer=output),
+        "0007:0008",
+        sql=True,
+    )
+    sql = output.getvalue()
+    assert "DROP INDEX uq_trips_invite_code_lower" in sql
+    assert "ALTER TABLE trips DROP COLUMN invite_code" in sql
+    assert "DROP TABLE" not in sql
+    assert "UPDATE alembic_version SET version_num='0008'" in sql
