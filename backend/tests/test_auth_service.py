@@ -12,9 +12,12 @@ from app.models import RefreshToken, User
 from app.services.apple import AppleIdentity
 from app.services.auth_service import (
     DEFAULT_DISPLAY_NAME,
+    NONCE_TTL,
     REUSE_GRACE,
     InvalidRefreshToken,
     TokenPair,
+    consume_nonce,
+    issue_nonce,
     logout,
     refresh,
     sign_in_with_apple,
@@ -230,3 +233,18 @@ async def test_simultaneous_first_sign_ins_share_one_account(
     """A double tap on the very first sign-in must not fail on the unique Apple ID."""
     results = await asyncio.gather(*(sign_in(session_factory) for _ in range(3)))
     assert len({pair.user.id for pair in results}) == 1
+
+
+async def test_nonce_expires_after_ten_minutes(session_factory: Sessions) -> None:
+    """TASK-71: Apple tokens live about 10 minutes, so nonces do too."""
+    assert timedelta(minutes=10) == NONCE_TTL
+    now = datetime.now(UTC)
+    async with session_factory() as session:
+        fresh = await issue_nonce(session, now)
+        stale = await issue_nonce(session, now)
+    async with session_factory() as session:
+        assert await consume_nonce(
+            session, fresh, now + NONCE_TTL - timedelta(seconds=1)
+        )
+        assert not await consume_nonce(session, stale, now + NONCE_TTL)
+        assert not await consume_nonce(session, fresh, now)

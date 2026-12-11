@@ -1,5 +1,6 @@
 """Auth endpoints and the current-user dependency, end to end over HTTP."""
 
+import hashlib
 import os
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
@@ -62,15 +63,25 @@ async def client(
             yield http
 
 
+async def new_nonce(client: httpx.AsyncClient) -> str:
+    response = await client.post("/api/v1/auth/nonce")
+    assert response.status_code == 200, response.text
+    return response.json()["nonce"]
+
+
+def apple_body(key: rsa.RSAPrivateKey, nonce: str, **claims: object) -> dict:
+    """An identity token bound to the raw nonce, as the app sends it."""
+    hashed = hashlib.sha256(nonce.encode()).hexdigest()
+    return {
+        "identity_token": make_apple_token(key, nonce=hashed, **claims),
+        "nonce": nonce,
+        "full_name": {"given_name": "Sam", "family_name": "Lee"},
+    }
+
+
 async def sign_in(client: httpx.AsyncClient, key: rsa.RSAPrivateKey) -> dict:
-    response = await client.post(
-        "/api/v1/auth/apple",
-        json={
-            "identity_token": make_apple_token(key),
-            "nonce": TEST_NONCE,
-            "full_name": {"given_name": "Sam", "family_name": "Lee"},
-        },
-    )
+    nonce = await new_nonce(client)
+    response = await client.post("/api/v1/auth/apple", json=apple_body(key, nonce))
     assert response.status_code == 200, response.text
     return response.json()
 
@@ -86,6 +97,35 @@ async def test_apple_sign_in_returns_tokens(
     assert body["user"]["email"] == "a@privaterelay.appleid.com"
     # TASK-60: the app shows the "choose a Dump ID" screen while this is null.
     assert body["user"]["dump_id"] is None
+
+
+async def test_nonce_endpoint_issues_fresh_nonces(client: httpx.AsyncClient) -> None:
+    """TASK-71: the server, not the app, makes the nonce."""
+    first = await client.post("/api/v1/auth/nonce")
+    second = await client.post("/api/v1/auth/nonce")
+    assert first.status_code == 200
+    assert first.headers["cache-control"] == "no-store"
+    assert first.json()["expires_in"] == 600
+    assert len(first.json()["nonce"]) >= 32
+    assert first.json()["nonce"] != second.json()["nonce"]
+
+
+async def test_sign_in_rejects_nonce_the_server_never_issued(
+    client: httpx.AsyncClient, apple_key: rsa.RSAPrivateKey
+) -> None:
+    response = await client.post(
+        "/api/v1/auth/apple", json=apple_body(apple_key, "made-up-by-the-app")
+    )
+    assert response.status_code == 401
+
+
+async def test_nonce_works_only_once(
+    client: httpx.AsyncClient, apple_key: rsa.RSAPrivateKey
+) -> None:
+    """TASK-71: a stolen identity token + nonce pair can't be replayed."""
+    body = apple_body(apple_key, await new_nonce(client))
+    assert (await client.post("/api/v1/auth/apple", json=body)).status_code == 200
+    assert (await client.post("/api/v1/auth/apple", json=body)).status_code == 401
 
 
 async def test_apple_sign_in_rejects_bad_token(

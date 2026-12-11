@@ -71,6 +71,16 @@ class User(Base):
         return [cluster.id for cluster in self.claimed_clusters]
 
 
+class SignInNonce(Base):
+    """A server-issued Sign in with Apple nonce; single use (TASK-71)."""
+
+    __tablename__ = "sign_in_nonces"
+
+    # SHA-256 of the raw nonce, which is what Apple's identity token carries.
+    nonce_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
 class RefreshToken(Base):
     """One refresh token; only its SHA-256 hash is stored. Rotated on each use."""
 

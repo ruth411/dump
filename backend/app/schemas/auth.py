@@ -19,9 +19,15 @@ class FullName(BaseModel):
 
 class AppleSignInRequest(BaseModel):
     identity_token: str = Field(min_length=1, max_length=10_000)
-    # The raw nonce the app passed to Apple; Apple's token holds its SHA-256.
+    # The raw nonce from POST /auth/nonce that the app passed to Apple; Apple's
+    # token holds its SHA-256. Single use.
     nonce: str = Field(min_length=1, max_length=256)
     full_name: FullName | None = None
+
+
+class NonceResponse(BaseModel):
+    nonce: str
+    expires_in: int
 
 
 class RefreshRequest(BaseModel):

@@ -8,6 +8,7 @@ from app.database import get_session
 from app.dependencies import get_apple_verifier, get_settings
 from app.schemas.auth import (
     AppleSignInRequest,
+    NonceResponse,
     RefreshRequest,
     TokenResponse,
     UserOut,
@@ -36,6 +37,19 @@ def _rejected(detail: str) -> HTTPException:
     return HTTPException(status.HTTP_401_UNAUTHORIZED, detail=detail)
 
 
+@router.post("/nonce", response_model=NonceResponse)
+async def new_nonce(
+    response: Response,
+    session: AsyncSession = Depends(get_session),  # noqa: B008
+) -> NonceResponse:
+    """Step one of sign-in: the app passes this nonce to Apple (TASK-71)."""
+    response.headers["Cache-Control"] = "no-store"
+    nonce = await auth_service.issue_nonce(session)
+    return NonceResponse(
+        nonce=nonce, expires_in=int(auth_service.NONCE_TTL.total_seconds())
+    )
+
+
 @router.post("/apple", response_model=TokenResponse)
 async def sign_in_with_apple(
     body: AppleSignInRequest,
@@ -51,6 +65,9 @@ async def sign_in_with_apple(
         raise HTTPException(
             status.HTTP_503_SERVICE_UNAVAILABLE, detail="Apple sign-in unavailable"
         ) from None
+    # After Apple's check, so a forged token can't burn someone's nonce.
+    if not await auth_service.consume_nonce(session, body.nonce):
+        raise _rejected("Invalid Apple sign-in")
     name = body.full_name.display_name() if body.full_name else None
     pair = await auth_service.sign_in_with_apple(
         session, identity, name, settings.jwt_secret.get_secret_value()

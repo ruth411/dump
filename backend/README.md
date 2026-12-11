@@ -73,7 +73,8 @@ Sign in with Apple is the only sign-in method. All bodies are JSON.
 
 | Endpoint | Body | Success |
 |---|---|---|
-| `POST /api/v1/auth/apple` | `identity_token`, `nonce` (the raw nonce the app gave Apple), optional `full_name {given_name, family_name}` (Apple shares it on first sign-in only) | 200 token response |
+| `POST /api/v1/auth/nonce` | none | 200 `{nonce, expires_in}`: a single-use nonce, valid 10 minutes |
+| `POST /api/v1/auth/apple` | `identity_token`, `nonce` (the raw nonce from `/auth/nonce` that the app gave Apple; single use), optional `full_name {given_name, family_name}` (Apple shares it on first sign-in only) | 200 token response |
 | `POST /api/v1/auth/refresh` | `refresh_token` | 200 token response; the old refresh token stops working |
 | `POST /api/v1/auth/logout` | `refresh_token` | 204, even for unknown tokens |
 

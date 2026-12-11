@@ -1,14 +1,16 @@
 """Sign in with Apple, refresh-token rotation and logout."""
 
+import hashlib
+import secrets
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
-from sqlalchemy import func, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import RefreshToken, User
+from app.models import RefreshToken, SignInNonce, User
 from app.services.apple import AppleIdentity
 from app.services.tokens import (
     ACCESS_TOKEN_TTL,
@@ -22,6 +24,7 @@ DEFAULT_DISPLAY_NAME = "Dump user"
 # TASK-72: a token rotated this recently and presented again is a retry after a
 # lost reply, not theft: refuse it but keep the sign-in.
 REUSE_GRACE = timedelta(seconds=60)
+NONCE_TTL = timedelta(minutes=10)
 
 
 class InvalidRefreshToken(Exception):
@@ -171,3 +174,34 @@ async def _issue_pair(
         expires_in=int(ACCESS_TOKEN_TTL.total_seconds()),
         user=user,
     )
+
+
+async def issue_nonce(session: AsyncSession, now: datetime | None = None) -> str:
+    """A single-use nonce for the app to pass to Apple (TASK-71)."""
+    raw = secrets.token_urlsafe(32)
+    session.add(
+        SignInNonce(
+            nonce_hash=_nonce_hash(raw),
+            expires_at=(now or datetime.now(UTC)) + NONCE_TTL,
+        )
+    )
+    await session.commit()
+    return raw
+
+
+async def consume_nonce(
+    session: AsyncSession, raw: str, now: datetime | None = None
+) -> bool:
+    """Use up a nonce this server issued; False if unknown, used or expired."""
+    used = await session.scalar(
+        delete(SignInNonce)
+        .where(SignInNonce.nonce_hash == _nonce_hash(raw))
+        .returning(SignInNonce.expires_at)
+    )
+    await session.commit()
+    return used is not None and used > (now or datetime.now(UTC))
+
+
+def _nonce_hash(raw: str) -> str:
+    # The same SHA-256 hex digest Apple puts in the identity token's nonce claim.
+    return hashlib.sha256(raw.encode()).hexdigest()

@@ -31,6 +31,7 @@ async def test_health_and_openapi_without_database_connection() -> None:
             schema = (await client.get("/openapi.json")).json()
             assert set(schema["paths"]) == {
                 "/health",
+                "/api/v1/auth/nonce",
                 "/api/v1/auth/apple",
                 "/api/v1/auth/refresh",
                 "/api/v1/auth/logout",
