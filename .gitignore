@@ -13,3 +13,8 @@ epics/
 
 # Plans and designs stay local (never committed)
 docs/superpowers/
+
+# Xcode
+**/xcuserdata/
+**/DerivedData/
+*.xcuserstate
