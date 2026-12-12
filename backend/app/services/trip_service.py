@@ -18,6 +18,7 @@ from app.models import (
     User,
 )
 from app.schemas.trips import TripCreate, TripUpdate
+from app.services import photo_outbox
 from app.services.friend_service import are_friends
 from app.services.storage_keys import thumbnail_key
 
@@ -169,11 +170,12 @@ async def leave_trip(session: AsyncSession, trip_id: UUID, user_id: UUID) -> Non
 
 async def delete_trip(
     session: AsyncSession, trip_id: UUID, owner_id: UUID
-) -> list[str]:
+) -> UUID | None:
     """The owner deletes the album and everything in it, whoever uploaded it.
 
-    Returns the stored files (originals and thumbnails) to delete once this
-    has committed (TASK-73).
+    Its stored files are saved as a storage clean-up in the same transaction
+    (TASK-87), so they are deleted even if sending the job fails. Returns that
+    clean-up's id, or None for an album with no photos.
     """
     # Locked: no one is added or edits it while it is being deleted.
     await get_owned_trip(session, trip_id, owner_id)
@@ -212,8 +214,11 @@ async def delete_trip(
     )
     await session.execute(delete(TripMember).where(TripMember.trip_id == trip_id))
     await session.execute(delete(Trip).where(Trip.id == trip_id))
+    cleanup = photo_outbox.new_cleanup(keys) if keys else None
+    if cleanup is not None:
+        session.add(cleanup)
     await session.commit()
-    return keys
+    return cleanup.id if cleanup is not None else None
 
 
 async def list_members(

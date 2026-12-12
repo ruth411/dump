@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import Photo
 from app.schemas.photos import UploadedPhoto, UploadResult
-from app.services import images
+from app.services import images, photo_outbox
 from app.services.photo_jobs import PhotoJobs
 from app.services.storage import PhotoStorage
 from app.services.storage_keys import original_key
@@ -76,8 +76,9 @@ async def upload_photos(
         new.append(photo.id)
         results.append(_result(name, "accepted", photo))
     await session.commit()
-    for photo_id in new:
-        jobs.process(photo_id)
+    # Committed photos still processing are owed a job: the sweep sends any
+    # that this can't (TASK-87).
+    await photo_outbox.send_new_photos(session, jobs, new)
     return results
 
 

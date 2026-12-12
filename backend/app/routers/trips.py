@@ -10,7 +10,7 @@ from app.database import get_session
 from app.dependencies import get_photo_jobs, require_dump_id
 from app.models import Trip, User
 from app.schemas.trips import MemberAdd, MemberOut, TripCreate, TripOut, TripUpdate
-from app.services import trip_service
+from app.services import photo_outbox, trip_service
 from app.services.photo_jobs import PhotoJobs
 
 router = APIRouter(prefix="/api/v1/trips", tags=["trips"])
@@ -110,9 +110,10 @@ async def delete_trip(
 ) -> Response:
     """Owner only: removes the album and every member's photos in it.
 
-    The stored files are deleted afterwards by a job that retries.
+    The stored files are deleted afterwards; the database keeps their keys
+    until that is done (TASK-87).
     """
-    keys = await trip_service.delete_trip(session, trip_id, user.id)
-    if keys:
-        jobs.delete_files(keys)
+    cleanup_id = await trip_service.delete_trip(session, trip_id, user.id)
+    if cleanup_id is not None:
+        await photo_outbox.send_cleanup(session, jobs, cleanup_id)
     return Response(status_code=204)

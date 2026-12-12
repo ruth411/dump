@@ -6,12 +6,11 @@ from uuid import UUID
 
 import httpx
 import pytest
-from conftest import MemoryStorage, RecordedJobs, add_users, image_bytes
+from conftest import MemoryStorage, RecordedJobs, add_users, cleanup_keys, image_bytes
 from conftest import auth_headers as headers
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.services import duplicates, photo_processing
-from app.tasks import photos as photo_tasks
 
 pytestmark = pytest.mark.skipif(
     not os.getenv("TEST_DATABASE_URL"),
@@ -55,10 +54,10 @@ async def test_deleting_an_album_queues_its_files_for_deletion(
     response = await api.delete(f"/api/v1/trips/{trip_id}", headers=headers(owner))
 
     assert response.status_code == 204
-    [keys] = jobs.deleted
+    assert len(jobs.cleanups) == 1
     # Plus the thumbnail the waiting photo may still get (TASK-89).
     later = f"trips/{trip_id}/photos/{waiting}/thumbnail.jpg"
-    assert sorted(keys) == sorted(stored | {later})
+    assert await cleanup_keys(session_factory, jobs.cleanups) == stored | {later}
 
 
 async def test_an_empty_album_queues_nothing(
@@ -71,7 +70,8 @@ async def test_an_empty_album_queues_nothing(
 
     await api.delete(f"/api/v1/trips/{trip_id}", headers=headers(owner))
 
-    assert jobs.deleted == []
+    assert jobs.cleanups == []
+    assert await cleanup_keys(session_factory) == set()
 
 
 async def test_a_refused_delete_queues_nothing(
@@ -85,7 +85,7 @@ async def test_a_refused_delete_queues_nothing(
     response = await api.delete(f"/api/v1/trips/{trip_id}", headers=headers(stranger))
 
     assert response.status_code == 404
-    assert jobs.deleted == []
+    assert jobs.cleanups == []
 
 
 async def test_thumbnail_made_after_the_album_is_gone_is_removed(
@@ -103,45 +103,6 @@ async def test_thumbnail_made_after_the_album_is_gone_is_removed(
     await photo_processing.process_photo(session_factory, storage, UUID(photo_id))
 
     assert f"trips/{trip_id}/photos/{photo_id}/thumbnail.jpg" not in storage.objects
-
-
-class FlakyStorage(MemoryStorage):
-    def __init__(self, failures: int) -> None:
-        super().__init__()
-        self.failures = failures
-        self.calls = 0
-
-    def delete(self, keys: list[str]) -> None:
-        self.calls += 1
-        if self.calls <= self.failures:
-            raise ConnectionError("storage down")
-        super().delete(keys)
-
-
-def test_file_deletion_job_retries_until_storage_answers(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    store = FlakyStorage(failures=2)
-    store.put("a", b"x", "image/jpeg")
-    monkeypatch.setattr(photo_tasks, "_storage", lambda: store)
-
-    result = photo_tasks.delete_photo_files.apply(args=[["a", "b"]])
-
-    assert result.successful()
-    assert store.calls == 3
-    assert store.objects == {}
-
-
-def test_file_deletion_job_gives_up_after_its_retries(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    store = FlakyStorage(failures=1000)
-    monkeypatch.setattr(photo_tasks, "_storage", lambda: store)
-
-    result = photo_tasks.delete_photo_files.apply(args=[["a"]])
-
-    assert result.failed()
-    assert store.calls == photo_tasks.delete_photo_files.max_retries + 1
 
 
 def test_file_deletion_job_is_registered_under_the_name_the_api_sends() -> None:
@@ -182,6 +143,6 @@ async def test_deleting_while_a_thumbnail_is_being_saved_still_lists_it(
     await processing
     assert (await deleting).status_code == 204
 
-    deleted = {key for batch in jobs.deleted for key in batch}
+    deleted = await cleanup_keys(session_factory, jobs.cleanups)
     assert f"trips/{trip_id}/photos/{photo_id}/thumbnail.jpg" in deleted
     assert f"trips/{trip_id}/photos/{photo_id}/original" in deleted

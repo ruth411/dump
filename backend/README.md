@@ -29,8 +29,10 @@ null name or date, or an end date before the start return 422.
 When a member leaves or is removed, the photos they uploaded and their face tags
 stay in the album; they just lose access in Dump. Unfriending someone doesn't
 remove them from albums. Deleting an album also deletes its stored photo
-files (originals and thumbnails). The worker does that afterwards, retrying for
-about four hours if storage is down (TASK-73).
+files (originals and thumbnails). Their keys are saved in `storage_cleanups`
+in the same transaction, and the worker deletes the files afterwards. The row
+stays until that succeeds, so a storage or broker outage only delays it
+(TASK-73, TASK-87).
 
 ## Run with Docker
 
@@ -111,6 +113,17 @@ Errors:
 
 - A damaged file is marked `failed` straight away.
 - Storage or database trouble is retried five times over about a quarter of an hour, and the photo is marked `failed` after that.
+
+Jobs can't be lost (TASK-87):
+
+- **What's owed is saved first.** A photo still `processing` is owed a processing job, and a `storage_cleanups` row is owed a file deletion. Both are saved in the same transaction as the upload or deletion.
+- **Sent straight away.** The API sends the job as soon as it commits. If Redis is down, the request still succeeds.
+- **The sweep catches the rest.** Every minute, `beat` runs a sweep (`send_pending_photo_jobs`). It sends:
+  - a photo whose job was never sent, after one minute;
+  - a photo still processing 20 minutes after its job was sent;
+  - a clean-up that isn't done, every 10 minutes.
+
+  Running a job twice is harmless.
 If storage is down, the request fails with 503 and adds no photos.
 
 ## Auth settings

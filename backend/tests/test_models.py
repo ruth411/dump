@@ -23,6 +23,7 @@ def test_source_entities_and_relationships() -> None:
         "refresh_tokens",
         "sign_in_nonces",
         "friendships",
+        "storage_cleanups",
     }
     assert FaceDetection.__table__.c.embedding.type.dim == 512
     assert Trip.members.property.mapper.class_ is TripMember

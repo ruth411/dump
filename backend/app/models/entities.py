@@ -14,11 +14,12 @@ from sqlalchemy import (
     Index,
     MetaData,
     String,
+    Text,
     UniqueConstraint,
     func,
     text,
 )
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 # TASK-60: 3-20 characters, lowercase ASCII letters, digits, "_" and "."; starts
@@ -212,6 +213,8 @@ class Photo(Base):
     uploaded_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
+    # When its processing job was last sent; empty until sent (TASK-87).
+    queued_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     faces: Mapped[list["FaceDetection"]] = relationship(
         foreign_keys="FaceDetection.photo_id", lazy="raise"
     )
@@ -300,3 +303,22 @@ class DuplicateGroup(Base):
     photo_count: Mapped[int] = mapped_column(server_default=text("0"))
 
     __table_args__ = (CheckConstraint("photo_count >= 0", name="photo_count"),)
+
+
+class StorageCleanup(Base):
+    """Stored files still to delete, kept until they are gone (TASK-87, TASK-88).
+
+    Written in the same transaction as the change that orphans the files, so
+    a broker outage or crash can't lose them; the sweep sends a job for each
+    one that is due, and the job deletes the row once the files are gone.
+    """
+
+    __tablename__ = "storage_cleanups"
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    keys: Mapped[list[str]] = mapped_column(ARRAY(Text))
+    # When the sweep should (next) send it.
+    due_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )

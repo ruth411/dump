@@ -228,17 +228,40 @@ class MemoryStorage:
 
 
 class RecordedJobs:
-    """Implements PhotoJobs by remembering what would have been queued."""
+    """Implements PhotoJobs by remembering what would have been queued.
+
+    Set `broken` to make publishing fail, as when Redis is down.
+    """
 
     def __init__(self) -> None:
         self.processed: list[UUID] = []
-        self.deleted: list[list[str]] = []
+        self.cleanups: list[UUID] = []
+        self.broken = False
 
     def process(self, photo_id: UUID) -> None:
+        if self.broken:
+            raise ConnectionError("broker down")
         self.processed.append(photo_id)
 
-    def delete_files(self, keys: list[str]) -> None:
-        self.deleted.append(keys)
+    def delete_files(self, cleanup_id: UUID) -> None:
+        if self.broken:
+            raise ConnectionError("broker down")
+        self.cleanups.append(cleanup_id)
+
+
+async def cleanup_keys(
+    sessions: async_sessionmaker[AsyncSession], ids: list[UUID] | None = None
+) -> set[str]:
+    """Keys waiting in storage clean-ups (all, or the given ones)."""
+    from sqlalchemy import select
+
+    from app.models import StorageCleanup
+
+    query = select(StorageCleanup)
+    if ids is not None:
+        query = query.where(StorageCleanup.id.in_(ids))
+    async with sessions() as session:
+        return {key for row in await session.scalars(query) for key in row.keys}
 
 
 @pytest.fixture
