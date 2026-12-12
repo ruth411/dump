@@ -56,7 +56,7 @@ for that.
 
 `GET /health` reports process liveness, not database, storage or worker readiness.
 Startup creates no tables; apply Alembic migrations explicitly before using data.
-Celery starts with no processing tasks registered yet. Local named volumes persist
+The worker runs photo processing and the daily sign-in clean-up. Local named volumes persist
 across `docker compose down`; `down -v` deletes local data.
 
 These services are a local development setup, not a production deployment.
@@ -81,6 +81,22 @@ in the field `files`, each a JPEG, PNG or HEIC of up to 50 MB. Album members onl
 | `rejected` | Not stored; `error` says why. Other files in the batch are still kept. |
 
 Originals are stored at `trips/{trip_id}/photos/{photo_id}/original`.
+
+After the upload, the worker finishes each photo (TASK-8). It:
+
+- turns it upright using its EXIF orientation;
+- computes the pHash and dHash fingerprints;
+- reads the time it was taken, its GPS position and the camera;
+- stores a JPEG thumbnail of at most 512 px, with no metadata, at `.../thumbnail.jpg`.
+
+The status then becomes `ready`.
+
+Time zones: a time with an EXIF offset is converted to UTC. A time without an offset is stored as if it were UTC, so its clock time is kept.
+
+Errors:
+
+- A damaged file is marked `failed` straight away.
+- Storage or database trouble is retried five times over about a quarter of an hour, and the photo is marked `failed` after that.
 If storage is down, the request fails with 503 and adds no photos.
 
 ## Auth settings

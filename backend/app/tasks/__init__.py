@@ -1,4 +1,4 @@
-"""Celery application; photo-processing tasks belong to later milestones."""
+"""Celery application: scheduled clean-up and photo jobs."""
 
 from celery import Celery
 from celery.schedules import crontab
@@ -22,4 +22,4 @@ celery_app.conf.beat_schedule = {
 }
 
 # Register the jobs; they import celery_app from this module.
-from app.tasks import cleanup  # noqa: E402, F401
+from app.tasks import cleanup, photos  # noqa: E402, F401
