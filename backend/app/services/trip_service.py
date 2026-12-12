@@ -19,6 +19,7 @@ from app.models import (
 )
 from app.schemas.trips import TripCreate, TripUpdate
 from app.services.friend_service import are_friends
+from app.services.storage_keys import thumbnail_key
 
 
 async def create_trip(session: AsyncSession, user_id: UUID, body: TripCreate) -> Trip:
@@ -176,10 +177,16 @@ async def delete_trip(
     """
     # Locked: no one is added or edits it while it is being deleted.
     await get_owned_trip(session, trip_id, owner_id)
+    # Every photo's thumbnail address, made or not: one may be saved by a
+    # worker while this runs, after its key was read here (TASK-89).
     stored = await session.execute(
-        select(Photo.s3_key, Photo.thumbnail_s3_key).where(Photo.trip_id == trip_id)
+        select(Photo.id, Photo.s3_key).where(Photo.trip_id == trip_id)
     )
-    keys = [key for row in stored for key in row if key is not None]
+    keys = [
+        key
+        for photo_id, original in stored
+        for key in (original, thumbnail_key(trip_id, photo_id))
+    ]
     photo_ids = select(Photo.id).where(Photo.trip_id == trip_id).scalar_subquery()
     # Break the reference cycles first, then delete from the leaves inward.
     await session.execute(

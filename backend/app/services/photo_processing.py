@@ -10,12 +10,9 @@ from app.models import Photo
 from app.services import duplicates, images
 from app.services.images import UnreadablePhoto
 from app.services.storage import PhotoStorage
+from app.services.storage_keys import thumbnail_key
 
 __all__ = ["UnreadablePhoto", "mark_failed", "process_photo", "thumbnail_key"]
-
-
-def thumbnail_key(trip_id: UUID, photo_id: UUID) -> str:
-    return f"trips/{trip_id}/photos/{photo_id}/thumbnail.jpg"
 
 
 async def process_photo(

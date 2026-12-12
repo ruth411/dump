@@ -1,5 +1,6 @@
 """TASK-73: deleting an album also deletes its stored photo files."""
 
+import asyncio
 import os
 from uuid import UUID
 
@@ -9,7 +10,7 @@ from conftest import MemoryStorage, RecordedJobs, add_users, image_bytes
 from conftest import auth_headers as headers
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.services import photo_processing
+from app.services import duplicates, photo_processing
 from app.tasks import photos as photo_tasks
 
 pytestmark = pytest.mark.skipif(
@@ -55,7 +56,9 @@ async def test_deleting_an_album_queues_its_files_for_deletion(
 
     assert response.status_code == 204
     [keys] = jobs.deleted
-    assert sorted(keys) == sorted(stored)
+    # Plus the thumbnail the waiting photo may still get (TASK-89).
+    later = f"trips/{trip_id}/photos/{waiting}/thumbnail.jpg"
+    assert sorted(keys) == sorted(stored | {later})
 
 
 async def test_an_empty_album_queues_nothing(
@@ -146,3 +149,39 @@ def test_file_deletion_job_is_registered_under_the_name_the_api_sends() -> None:
     from app.tasks import celery_app
 
     assert DELETE_PHOTO_FILES in celery_app.tasks
+
+
+async def test_deleting_while_a_thumbnail_is_being_saved_still_lists_it(
+    api: httpx.AsyncClient,
+    session_factory: async_sessionmaker[AsyncSession],
+    storage: MemoryStorage,
+    jobs: RecordedJobs,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """TASK-89: processing holds the photo; deletion reads keys meanwhile."""
+    [owner] = await add_users(session_factory, "owner")
+    trip_id, [photo_id] = await album_with_photos(api, owner, 1)
+    holding, release = asyncio.Event(), asyncio.Event()
+    real_assign = duplicates.assign_group
+
+    async def paused(session: AsyncSession, photo: object) -> None:
+        holding.set()  # the thumbnail is stored; its key not yet committed
+        await release.wait()
+        await real_assign(session, photo)
+
+    monkeypatch.setattr(duplicates, "assign_group", paused)
+    processing = asyncio.create_task(
+        photo_processing.process_photo(session_factory, storage, UUID(photo_id))
+    )
+    await holding.wait()
+    deleting = asyncio.create_task(
+        api.delete(f"/api/v1/trips/{trip_id}", headers=headers(owner))
+    )
+    await asyncio.sleep(0.3)  # deletion has read the keys and waits on the photo
+    release.set()
+    await processing
+    assert (await deleting).status_code == 204
+
+    deleted = {key for batch in jobs.deleted for key in batch}
+    assert f"trips/{trip_id}/photos/{photo_id}/thumbnail.jpg" in deleted
+    assert f"trips/{trip_id}/photos/{photo_id}/original" in deleted

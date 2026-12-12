@@ -14,16 +14,13 @@ from app.schemas.photos import UploadedPhoto, UploadResult
 from app.services import images
 from app.services.photo_jobs import PhotoJobs
 from app.services.storage import PhotoStorage
+from app.services.storage_keys import original_key
 from app.services.trip_service import get_trip
 
 MAX_FILES = 10
 MAX_FILE_BYTES = 50 * 1024 * 1024
 NOT_A_PHOTO = "Not a JPEG, PNG or HEIC photo"
 TOO_LARGE = "Larger than 50 MB"
-
-
-def original_key(trip_id: UUID, photo_id: UUID) -> str:
-    return f"trips/{trip_id}/photos/{photo_id}/original"
 
 
 async def upload_photos(
