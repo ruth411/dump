@@ -1,4 +1,4 @@
-"""Finish an uploaded photo: fingerprints, metadata, thumbnail (TASK-8)."""
+"""Finish an uploaded photo: fingerprints, metadata, thumbnail, duplicates."""
 
 import asyncio
 from uuid import UUID
@@ -7,7 +7,7 @@ from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.models import Photo
-from app.services import images
+from app.services import duplicates, images
 from app.services.images import UnreadablePhoto
 from app.services.storage import PhotoStorage
 
@@ -43,6 +43,8 @@ async def process_photo(
     await asyncio.to_thread(storage.put, key, result.thumbnail, "image/jpeg")
 
     async with sessions() as session:
+        # Album lock first, then the photo: the same order every time.
+        await duplicates.lock_album(session, trip_id)
         photo = await session.get(Photo, photo_id, with_for_update=True)
         if photo is None or photo.status != "processing":
             # Deleted (or finished by another run) while we worked.
@@ -57,6 +59,8 @@ async def process_photo(
         photo.camera_model = result.camera_model
         photo.thumbnail_s3_key = key
         photo.status = "ready"
+        await session.flush()
+        await duplicates.assign_group(session, photo)
         await session.commit()
 
 

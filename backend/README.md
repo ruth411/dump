@@ -91,6 +91,19 @@ After the upload, the worker finishes each photo (TASK-8). It:
 
 The status then becomes `ready`.
 
+Duplicates (TASK-7) are found within the album:
+
+- **Score.** Each finished photo is compared with the album's other ready photos. The score is a weighted average of:
+  - pHash, weight 0.4;
+  - dHash, weight 0.3;
+  - closeness in time, weight 0.2, falling to zero at 5 minutes;
+  - closeness in place, weight 0.1, falling to zero at 100 m.
+
+  Only the signals both photos have are used.
+- **Duplicate.** A score above 0.85 is a duplicate.
+- **Groups.** The photo joins its matches' group, and groups it links are merged. `photo_count` is kept up to date.
+- **One at a time.** Photos in one album are grouped one at a time, under a lock.
+
 Time zones: a time with an EXIF offset is converted to UTC. A time without an offset is stored as if it were UTC, so its clock time is kept.
 
 Errors:
