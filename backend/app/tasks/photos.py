@@ -1,4 +1,4 @@
-"""Worker jobs for photos (TASK-8)."""
+"""Worker jobs for photos (TASK-8, TASK-73)."""
 
 import asyncio
 import logging
@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.config import DatabaseSettings, StorageSettings
 from app.services import photo_processing
-from app.services.photo_jobs import PROCESS_PHOTO
+from app.services.photo_jobs import DELETE_PHOTO_FILES, PROCESS_PHOTO
 from app.services.storage import S3Storage
 from app.tasks import celery_app
 
@@ -39,7 +39,7 @@ async def _process(photo_id: str) -> None:
     try:
         await photo_processing.process_photo(
             async_sessionmaker(engine, expire_on_commit=False),
-            S3Storage.from_settings(StorageSettings()),
+            _storage(),
             UUID(photo_id),
         )
     finally:
@@ -52,3 +52,26 @@ async def _mark_failed(photo_id: str) -> None:
         await photo_processing.mark_failed(async_sessionmaker(engine), UUID(photo_id))
     finally:
         await engine.dispose()
+
+
+# Deleting files: waits of 1 minute doubling to about 2 hours; about 4 hours in all.
+DELETE_RETRIES = 8
+DELETE_RETRY_BASE_SECONDS = 60
+
+
+@celery_app.task(bind=True, name=DELETE_PHOTO_FILES, max_retries=DELETE_RETRIES)
+def delete_photo_files(self, keys: list[str]) -> None:
+    """Retried so a storage outage never blocks deleting an album."""
+    try:
+        _storage().delete(keys)
+    except Exception as error:
+        if self.request.retries >= self.max_retries:
+            logger.error("Gave up deleting %d photo files", len(keys))
+            raise
+        raise self.retry(
+            exc=error, countdown=DELETE_RETRY_BASE_SECONDS * 2**self.request.retries
+        ) from error
+
+
+def _storage() -> S3Storage:
+    return S3Storage.from_settings(StorageSettings())

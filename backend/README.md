@@ -28,8 +28,9 @@ null name or date, or an end date before the start return 422.
 
 When a member leaves or is removed, the photos they uploaded and their face tags
 stay in the album; they just lose access in Dump. Unfriending someone doesn't
-remove them from albums. Deleting an album doesn't yet delete the stored photo
-files (TASK-73, after storage arrives in TASK-6).
+remove them from albums. Deleting an album also deletes its stored photo
+files (originals and thumbnails). The worker does that afterwards, retrying for
+about four hours if storage is down (TASK-73).
 
 ## Run with Docker
 

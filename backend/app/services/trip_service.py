@@ -166,13 +166,20 @@ async def leave_trip(session: AsyncSession, trip_id: UUID, user_id: UUID) -> Non
     await session.commit()
 
 
-async def delete_trip(session: AsyncSession, trip_id: UUID, owner_id: UUID) -> None:
+async def delete_trip(
+    session: AsyncSession, trip_id: UUID, owner_id: UUID
+) -> list[str]:
     """The owner deletes the album and everything in it, whoever uploaded it.
 
-    Stored photo files are not deleted yet: storage arrives with TASK-6.
+    Returns the stored files (originals and thumbnails) to delete once this
+    has committed (TASK-73).
     """
     # Locked: no one is added or edits it while it is being deleted.
     await get_owned_trip(session, trip_id, owner_id)
+    stored = await session.execute(
+        select(Photo.s3_key, Photo.thumbnail_s3_key).where(Photo.trip_id == trip_id)
+    )
+    keys = [key for row in stored for key in row if key is not None]
     photo_ids = select(Photo.id).where(Photo.trip_id == trip_id).scalar_subquery()
     # Break the reference cycles first, then delete from the leaves inward.
     await session.execute(
@@ -199,6 +206,7 @@ async def delete_trip(session: AsyncSession, trip_id: UUID, owner_id: UUID) -> N
     await session.execute(delete(TripMember).where(TripMember.trip_id == trip_id))
     await session.execute(delete(Trip).where(Trip.id == trip_id))
     await session.commit()
+    return keys
 
 
 async def list_members(

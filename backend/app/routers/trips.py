@@ -7,10 +7,11 @@ from sqlalchemy.engine import RowMapping
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_session
-from app.dependencies import require_dump_id
+from app.dependencies import get_photo_jobs, require_dump_id
 from app.models import Trip, User
 from app.schemas.trips import MemberAdd, MemberOut, TripCreate, TripOut, TripUpdate
 from app.services import trip_service
+from app.services.photo_jobs import PhotoJobs
 
 router = APIRouter(prefix="/api/v1/trips", tags=["trips"])
 
@@ -105,7 +106,13 @@ async def delete_trip(
     trip_id: UUID,
     session: AsyncSession = Depends(get_session),  # noqa: B008
     user: User = Depends(require_dump_id),  # noqa: B008
+    jobs: PhotoJobs = Depends(get_photo_jobs),  # noqa: B008
 ) -> Response:
-    """Owner only: removes the album and every member's photos in it."""
-    await trip_service.delete_trip(session, trip_id, user.id)
+    """Owner only: removes the album and every member's photos in it.
+
+    The stored files are deleted afterwards by a job that retries.
+    """
+    keys = await trip_service.delete_trip(session, trip_id, user.id)
+    if keys:
+        jobs.delete_files(keys)
     return Response(status_code=204)
