@@ -177,3 +177,15 @@ def test_damaged_photo_raises_unreadable() -> None:
 
     with pytest.raises(images.UnreadablePhoto):
         images.process(data[: len(data) // 2])
+
+
+def test_rotated_heic_is_turned_once() -> None:
+    """pillow-heif applies HEIC rotation itself and resets the EXIF tag to 1."""
+    exif = Image.Exif()
+    exif[ORIENTATION] = 6
+    data = encode(Image.new("RGB", (40, 20), "red"), fmt="HEIF", exif=exif)
+
+    thumbnail = Image.open(io.BytesIO(images.process(data).thumbnail))
+
+    assert images.inspect(data).width == 20
+    assert thumbnail.size == (20, 40)
