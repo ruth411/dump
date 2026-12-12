@@ -3,7 +3,6 @@ import SwiftUI
 /// Shows the screen for where the person is in signing in.
 struct RootView: View {
     @Environment(AppModel.self) private var model
-    @Environment(UploadCenter.self) private var uploads
 
     var body: some View {
         Group {
@@ -21,10 +20,6 @@ struct RootView: View {
             }
         }
         .task { await model.start() }
-        // Another person may sign in next; they don't inherit these uploads.
-        .onChange(of: model.phase) { _, phase in
-            if phase == .signedOut { uploads.removeAll() }
-        }
     }
 }
 

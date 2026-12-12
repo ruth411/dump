@@ -12,8 +12,10 @@ struct DumpApp: App {
             client: APIClient(baseURL: AppConfig.apiBaseURL),
             store: KeychainTokenStore()
         )
+        let uploads = UploadCenter(session: model.session, source: PhotoKitSource())
+        model.onSigningOut = { uploads.removeAll() }
         _model = State(initialValue: model)
-        _uploads = State(initialValue: UploadCenter(uploader: model.session, source: PhotoKitSource()))
+        _uploads = State(initialValue: uploads)
     }
 
     var body: some Scene {

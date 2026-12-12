@@ -44,16 +44,21 @@ final class UploadQueue {
     private let source: PhotoSourcing
     private let retryDelay: @Sendable (Int) async -> Void
     private var running = 0
+    private var stopped = false
+    private var tasks: [String: Task<Void, Never>] = [:]
     private var idleWaiters: [CheckedContinuation<Void, Never>] = []
 
-    /// `retryDelay(n)` waits after the n-th failed try (2 s, then 4 s, by default).
+    /// Waits 2 s after the first failed try, 4 s after the second.
+    nonisolated static let defaultRetryDelay: @Sendable (Int) async -> Void = { attempt in
+        try? await Task.sleep(for: .seconds(1 << attempt))
+    }
+
+    /// `retryDelay(n)` waits after the n-th failed try.
     init(
         tripID: UUID,
         uploader: PhotoUploading,
         source: PhotoSourcing,
-        retryDelay: @escaping @Sendable (Int) async -> Void = { attempt in
-            try? await Task.sleep(for: .seconds(1 << attempt))
-        }
+        retryDelay: @escaping @Sendable (Int) async -> Void = UploadQueue.defaultRetryDelay
     ) {
         self.tripID = tripID
         self.uploader = uploader
@@ -88,8 +93,21 @@ final class UploadQueue {
         pump()
     }
 
+    /// For good (sign-out): cancels uploads under way, and nothing more is
+    /// read or sent. Unfinished photos show as stopped (TASK-86).
+    func stop() {
+        stopped = true
+        tasks.values.forEach { $0.cancel() }
+        tasks = [:]
+        for index in items.indices where !items[index].state.isFinished {
+            items[index].state = .failed(Self.stoppedMessage)
+        }
+        pump()
+    }
+
     /// Puts every failed photo back in line.
     func retryFailed() {
+        guard !stopped else { return }
         for index in items.indices {
             if case .failed = items[index].state { items[index].state = .waiting }
         }
@@ -107,15 +125,18 @@ final class UploadQueue {
     }
 
     private func pump() {
-        while running < Self.maxConcurrent,
+        while !stopped, running < Self.maxConcurrent,
               let next = items.firstIndex(where: { $0.state == .waiting }) {
             let asset = items[next].asset
             items[next].state = .uploading(0)
             running += 1
-            Task {
+            tasks[asset.id] = Task {
                 let state = await upload(asset)
-                set(asset.id, state)
                 running -= 1
+                tasks[asset.id] = nil
+                // Once stopped, every unfinished photo already shows that.
+                guard !stopped else { return }
+                set(asset.id, state)
                 pump()
             }
         }
@@ -129,7 +150,10 @@ final class UploadQueue {
         var attempt = 1
         while true {
             do {
+                try checkStillRunning()
                 let file = try await source.file(for: asset)
+                // PhotoKit may not notice cancellation: check before sending.
+                try checkStillRunning()
                 let id = asset.id
                 let result = try await uploader.uploadPhoto(file, to: tripID) { share in
                     Task { @MainActor [weak self] in self?.report(id, share) }
@@ -140,7 +164,7 @@ final class UploadQueue {
                 case .rejected: return .rejected(result.error ?? "Dump didn't accept this photo.")
                 }
             } catch is CancellationError {
-                return .failed("Upload stopped.")
+                return .failed(Self.stoppedMessage)
             } catch {
                 guard Self.isWorthRetrying(error), attempt < Self.maxAttempts else {
                     return .failed(Self.message(for: error))
@@ -150,6 +174,12 @@ final class UploadQueue {
                 set(asset.id, .uploading(0))
             }
         }
+    }
+
+    private static let stoppedMessage = "Upload stopped."
+
+    private func checkStillRunning() throws {
+        if stopped || Task.isCancelled { throw CancellationError() }
     }
 
     private func report(_ id: String, _ share: Double) {

@@ -338,9 +338,7 @@ struct AlbumTests {
 struct UploadCenterTests {
     @Test func oneQueuePerAlbumKeptUntilCleared() {
         let center = UploadCenter(
-            uploader: FakeUploader { file, _, _ in
-                PhotoUploadResult(filename: file.filename, outcome: .accepted, photo: nil, error: nil)
-            },
+            session: Session(client: client(FakeServer { _ in (404, nil) }), store: FakeTokenStore()),
             source: FakeSource()
         )
         let a = UUID(), b = UUID()

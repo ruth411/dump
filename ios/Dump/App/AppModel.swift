@@ -23,6 +23,9 @@ final class AppModel {
     var errorMessage: String?
     /// Set from a `dump://user/<id>` link; the Friends tab opens it.
     var pendingFriendLink: String?
+    /// Called as sign-out starts, before the server is told: stops uploads
+    /// so none goes out as whoever signs in next (TASK-86).
+    var onSigningOut: (() -> Void)?
 
     let client: APIClient
     let session: Session
@@ -102,6 +105,7 @@ final class AppModel {
 
     /// Signs out here and on the server.
     func signOut() async {
+        onSigningOut?()
         await session.end()
         phase = .signedOut
     }
@@ -117,6 +121,7 @@ final class AppModel {
     }
 
     private func endedByServer() {
+        onSigningOut?()
         phase = .signedOut
         errorMessage = "Your sign-in ended. Please sign in again."
     }

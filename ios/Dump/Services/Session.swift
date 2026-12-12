@@ -19,7 +19,10 @@ actor Session {
     private var refreshToken: String?
     private var refreshing: Task<TokenResponse, Error>?
     private var onSignedOut: (@Sendable () async -> Void)?
-    private var generation = 0
+    private var generation = 0 {
+        didSet { generationNow.set(generation) }
+    }
+    private nonisolated let generationNow = LockedInt()
 
     init(client: APIClient, store: TokenStore) {
         self.client = client
@@ -72,17 +75,30 @@ actor Session {
         }
     }
 
+    /// The current sign-in's number, readable without waiting (TASK-86).
+    /// Work bound to it fails with `CancellationError` once it changes.
+    nonisolated var currentGeneration: Int { generationNow.value }
+
     /// An authorized call of any other shape (uploads): same refresh and retry.
+    /// With `expectedGeneration`, it is refused unless that sign-in is still
+    /// the current one, checked as the request starts (TASK-86).
     func withAccessToken<Reply>(
+        expectedGeneration: Int? = nil,
         _ call: @Sendable (APIClient, String?) async throws -> Reply
     ) async throws -> Reply {
-        try await authorized { token in try await call(self.client, token) }
+        try await authorized(expectedGeneration: expectedGeneration) { token in
+            try await call(self.client, token)
+        }
     }
 
     private func authorized<Reply>(
+        expectedGeneration: Int? = nil,
         _ call: @Sendable (String?) async throws -> Reply
     ) async throws -> Reply {
         let started = generation
+        if let expectedGeneration, expectedGeneration != started {
+            throw CancellationError()
+        }
         let used = accessToken
         do {
             let reply = try await call(used)
@@ -163,4 +179,14 @@ actor Session {
         refreshToken = nil
         store.clear()
     }
+}
+
+/// An Int readable from any thread.
+final class LockedInt: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored = 0
+
+    var value: Int { lock.withLock { stored } }
+
+    func set(_ value: Int) { lock.withLock { stored = value } }
 }
