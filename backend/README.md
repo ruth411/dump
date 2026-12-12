@@ -124,7 +124,12 @@ Jobs can't be lost (TASK-87):
   - a clean-up that isn't done, every 10 minutes.
 
   Running a job twice is harmless.
-If storage is down, the request fails with 503 and adds no photos.
+Each file is saved on its own. If storage fails partway through, the request returns 503, but the files before it stay saved, so a retry reports them as `already_uploaded`.
+
+The failed file can't be left behind. Before a file is written to storage, it's listed in `storage_cleanups`, and saving its photo removes it from that list. A file that is never saved is deleted by the sweep:
+
+- at the next sweep, if the write failed (it may still have been stored);
+- after an hour, if the upload stopped without saying why (TASK-88).
 
 ## Auth settings
 
