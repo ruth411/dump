@@ -24,6 +24,30 @@ part of the app or the tests).
 - **Profile.** Your @Dump ID as a QR code and a share button, and sign out.
 - Albums come with TASK-37.
 
+## Adding photos (EPIC-2)
+
+These are built and tested. The album screen (TASK-37) will show them.
+
+- **Picker (TASK-9).** `PhotoPickerView` opens on the album's days, counted as
+  whole days in the phone's time zone. It lists those photos oldest first, with
+  Select all. The dates can be changed.
+  - With limited photo access, it shows only the photos the person shared, and
+    points to Settings.
+  - With no access, it shows a button to Settings.
+- **Upload queue (TASK-10).** `UploadQueue` sends one photo per request,
+  three at a time, as the original file (HEIC stays HEIC, edited photos send
+  their edited version). It reports progress per photo and overall
+  (`UploadQueueView`).
+  - **Retries:** connection or server trouble is tried three times in all,
+    waiting 2 s and then 4 s. A refusal (album gone, not signed in) isn't
+    retried. "Try failed again" re-queues the photos that failed.
+  - **Not accepted:** a file the server won't take, such as RAW, shows the
+    server's reason.
+  - **Duplicates:** re-sending a photo the person already uploaded shows
+    "Already in the album".
+  - **Limits:** uploads only run while the app is open, and the queue isn't
+    kept if the app is closed.
+
 ## Settings
 
 - **Bundle ID:** `com.example.dump` must match the backend's `APPLE_BUNDLE_ID`.

@@ -5,16 +5,60 @@ protocol HTTPTransport: Sendable {
     func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse)
 }
 
+extension HTTPTransport {
+    /// Sends a request body, reporting the share of it sent so far (0...1).
+    /// Without a way to watch the bytes go, reports done once answered.
+    func upload(
+        _ request: URLRequest, body: Data, progress: @escaping @Sendable (Double) -> Void
+    ) async throws -> (Data, HTTPURLResponse) {
+        var request = request
+        request.httpBody = body
+        let reply = try await send(request)
+        progress(1)
+        return reply
+    }
+}
+
 /// The real network, through `URLSession`.
 struct URLSessionTransport: HTTPTransport {
     var session: URLSession = .shared
 
     func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         let (data, response) = try await session.data(for: request)
+        return (data, try Self.http(response))
+    }
+
+    func upload(
+        _ request: URLRequest, body: Data, progress: @escaping @Sendable (Double) -> Void
+    ) async throws -> (Data, HTTPURLResponse) {
+        let (data, response) = try await session.upload(
+            for: request, from: body, delegate: UploadProgress(report: progress)
+        )
+        return (data, try Self.http(response))
+    }
+
+    private static func http(_ response: URLResponse) throws -> HTTPURLResponse {
         guard let http = response as? HTTPURLResponse else {
             throw APIError.transport("Not an HTTP response")
         }
-        return (data, http)
+        return http
+    }
+}
+
+/// Passes on how much of an upload's body has been sent.
+private final class UploadProgress: NSObject, URLSessionTaskDelegate, Sendable {
+    let report: @Sendable (Double) -> Void
+
+    init(report: @escaping @Sendable (Double) -> Void) {
+        self.report = report
+    }
+
+    func urlSession(
+        _: URLSession, task _: URLSessionTask, didSendBodyData _: Int64,
+        totalBytesSent sent: Int64, totalBytesExpectedToSend expected: Int64
+    ) {
+        guard expected > 0 else { return }
+        report(min(1, Double(sent) / Double(expected)))
     }
 }
 
@@ -82,28 +126,62 @@ struct APIClient: Sendable {
         _ = try await sendRaw(method, path, body: body, accessToken: accessToken)
     }
 
+    /// Sends a multipart form and decodes the JSON reply (TASK-10).
+    func upload<Reply: Decodable>(
+        _ path: String,
+        form: MultipartForm,
+        accessToken: String?,
+        progress: @escaping @Sendable (Double) -> Void,
+        as _: Reply.Type = Reply.self
+    ) async throws -> Reply {
+        var request = request("POST", path, accessToken: accessToken)
+        request.setValue(form.contentType, forHTTPHeaderField: "Content-Type")
+        let data = try await checked {
+            try await transport.upload(request, body: form.finished(), progress: progress)
+        }
+        do {
+            return try Self.decoder.decode(Reply.self, from: data)
+        } catch {
+            throw APIError.transport("Unexpected reply: \(error)")
+        }
+    }
+
     private func sendRaw(
         _ method: String,
         _ path: String,
         body: (any Encodable)?,
         accessToken: String?
     ) async throws -> Data {
+        var request = request(method, path, accessToken: accessToken)
+        if let body {
+            request.httpBody = try Self.encoder.encode(body)
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        }
+        return try await checked { try await transport.send(request) }
+    }
+
+    private func request(_ method: String, _ path: String, accessToken: String?) -> URLRequest {
         var request = URLRequest(url: baseURL.appending(path: path))
         request.httpMethod = method
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         if let accessToken {
             request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
         }
-        if let body {
-            request.httpBody = try Self.encoder.encode(body)
-            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        }
+        return request
+    }
+
+    /// The reply's body if the status is 2xx; otherwise the matching `APIError`.
+    private func checked(
+        _ exchange: () async throws -> (Data, HTTPURLResponse)
+    ) async throws -> Data {
         let data: Data
         let response: HTTPURLResponse
         do {
-            (data, response) = try await transport.send(request)
+            (data, response) = try await exchange()
         } catch let error as APIError {
             throw error
+        } catch is CancellationError {
+            throw CancellationError()
         } catch {
             throw APIError.transport(error.localizedDescription)
         }

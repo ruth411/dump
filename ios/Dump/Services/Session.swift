@@ -72,6 +72,13 @@ actor Session {
         }
     }
 
+    /// An authorized call of any other shape (uploads): same refresh and retry.
+    func withAccessToken<Reply>(
+        _ call: @Sendable (APIClient, String?) async throws -> Reply
+    ) async throws -> Reply {
+        try await authorized { token in try await call(self.client, token) }
+    }
+
     private func authorized<Reply>(
         _ call: @Sendable (String?) async throws -> Reply
     ) async throws -> Reply {
