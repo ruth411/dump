@@ -274,6 +274,7 @@
 				INFOPLIST_KEY_CFBundleDisplayName = Dump;
 				INFOPLIST_KEY_NSCameraUsageDescription = "Dump uses the camera to scan a friend's QR code.";
 				INFOPLIST_KEY_NSFaceIDUsageDescription = "Dump uses Face ID to sign you back in.";
+				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "Dump shows your photos from a trip's days so you can add them to the album.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait;
@@ -307,6 +308,7 @@
 				INFOPLIST_KEY_CFBundleDisplayName = Dump;
 				INFOPLIST_KEY_NSCameraUsageDescription = "Dump uses the camera to scan a friend's QR code.";
 				INFOPLIST_KEY_NSFaceIDUsageDescription = "Dump uses Face ID to sign you back in.";
+				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "Dump shows your photos from a trip's days so you can add them to the album.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait;
