@@ -22,11 +22,24 @@ part of the app or the tests).
 - **Friends.** Add by exact Dump ID, a scanned QR code, or a `dump://user/<id>`
   link (AirDrop, Messages, WhatsApp). Accept, decline, cancel, remove.
 - **Profile.** Your @Dump ID as a QR code and a share button, and sign out.
-- Albums come with TASK-37.
+- **Albums (TASK-37).**
+  - **Albums tab:** your albums, newest first, and "New album" (a name, the
+    trip's days and an optional description). You become its owner.
+  - **On an album:**
+    - **Dates and people:** its dates, and its people with their @Dump IDs.
+    - **Add photos:** the picker below. Uploads keep going while you look
+      elsewhere in the app.
+    - **Owner:** "Add people" picks from your friends who aren't in the album
+      yet. Swipe a member to remove them; their photos stay. The owner can
+      delete the album, which deletes everyone's photos in it, after a
+      confirmation.
+    - **Members:** "Leave album"; their photos stay.
+  - **Not yet:** choosing a cover photo, which needs the photo list (TASK-20),
+    and editing an album's name or dates.
 
 ## Adding photos (EPIC-2)
 
-These are built and tested. The album screen (TASK-37) will show them.
+The album screen opens these.
 
 - **Picker (TASK-9).** `PhotoPickerView` opens on the album's days, counted as
   whole days in the phone's time zone. It lists those photos oldest first, with

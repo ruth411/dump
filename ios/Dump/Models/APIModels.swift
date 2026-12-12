@@ -57,3 +57,30 @@ struct Friend: Codable, Equatable, Hashable, Identifiable, Sendable {
     let since: Date
     var id: UUID { user.id }
 }
+
+/// An album (a trip on the server), as `/api/v1/trips` returns it (TASK-37).
+struct Album: Codable, Equatable, Hashable, Identifiable, Sendable {
+    let id: UUID
+    let name: String
+    let description: String?
+    /// Days as YYYY-MM-DD, with no time zone: the trip's own calendar days.
+    let dateStart: String
+    let dateEnd: String
+    let coverPhotoId: UUID?
+    let createdBy: UUID
+    let createdAt: Date
+}
+
+/// Someone in an album; the owner is the one who created it.
+struct AlbumMember: Codable, Equatable, Hashable, Identifiable, Sendable {
+    enum Role: String, Codable, Sendable { case owner, member }
+
+    let userId: UUID
+    let dumpId: String?
+    let displayName: String
+    let avatarUrl: String?
+    let role: Role
+    let joinedAt: Date
+
+    var id: UUID { userId }
+}

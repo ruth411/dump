@@ -35,6 +35,12 @@ enum TripDates {
         return DateInterval(start: first, end: after)
     }
 
+    /// The day a moment falls on in the phone's calendar, as YYYY-MM-DD.
+    static func string(from date: Date, calendar: Calendar = .current) -> String {
+        let parts = calendar.dateComponents([.year, .month, .day], from: date)
+        return String(format: "%04d-%02d-%02d", parts.year ?? 0, parts.month ?? 0, parts.day ?? 0)
+    }
+
     /// Midnight starting the day written as YYYY-MM-DD.
     static func day(_ text: String, _ calendar: Calendar) -> Date? {
         let parts = text.split(separator: "-").compactMap { Int($0) }
